@@ -171,6 +171,55 @@ def safe_entry_name(name: str) -> str:
     return "/".join(p for p in parts if p)
 
 
+# Windows' classic file API stops at MAX_PATH, 260 characters. A vault in
+# OneDrive starts a long way in -- "C:\Users\Name\OneDrive - School
+# Name\Vault" is sixty-odd before the first folder -- and one deeply filed
+# note took Folio down at startup with WinError 3, "the system cannot find
+# the path specified", while Obsidian opened it fine. Obsidian uses the
+# extended form, \\?\C:\..., which has no such limit; so does Folio for
+# any path that needs it. 248 leaves room for the hidden sibling an atomic
+# save writes beside the note.
+_WIN_LONG = 248
+_WIN_PREFIX = "\\\\?\\"
+
+
+def _win_long_str(s: str, force: bool = False) -> str:
+    """A Windows path in extended-length form if it is long (or forced)."""
+    import ntpath
+    if s.startswith(_WIN_PREFIX):
+        return s
+    if not force and len(s) < _WIN_LONG:
+        return s
+    s = ntpath.abspath(s)
+    if s.startswith("\\\\"):            # \\server\share -> \\?\UNC\server\share
+        return _WIN_PREFIX + "UNC\\" + s[2:]
+    return _WIN_PREFIX + s
+
+
+def _win_plain_str(s: str) -> str:
+    """The same path without the extended-length prefix."""
+    if s.startswith(_WIN_PREFIX + "UNC\\"):
+        return "\\\\" + s[len(_WIN_PREFIX) + 4:]
+    if s.startswith(_WIN_PREFIX):
+        return s[len(_WIN_PREFIX):]
+    return s
+
+
+def _win_long(path, force: bool = False) -> Path:
+    """path, in a form Windows can open however long it is. Unchanged
+    elsewhere, and unchanged on Windows when it is short enough -- so the
+    paths that pins and history are keyed on stay as they always were."""
+    if sys.platform != "win32":
+        return Path(path)
+    return Path(_win_long_str(str(path), force))
+
+
+def _win_plain(path) -> Path:
+    if sys.platform != "win32":
+        return Path(path)
+    return Path(_win_plain_str(str(path)))
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     """Replace a file's contents so that a crash leaves the old or the new.
 
@@ -185,8 +234,8 @@ def _atomic_write_text(path: Path, text: str) -> None:
     the rename is refused -- Windows, while another program holds the
     note open -- it falls back to the plain write it replaced.
     """
-    target = Path(os.path.realpath(path))
-    tmp = target.with_name(f".{target.name}.folio-tmp")
+    target = _win_long(os.path.realpath(path))
+    tmp = _win_long(target.with_name(f".{target.name}.folio-tmp"))
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
@@ -262,7 +311,9 @@ class NoteHistory:
 
     @staticmethod
     def _key(path) -> str:
-        return os.path.abspath(str(path))
+        # Without any extended-length prefix: whether a path carries one
+        # depends on its length, and a rename can change that.
+        return os.path.abspath(str(_win_plain(path)))
 
     # ── snapshots ──
 
@@ -437,24 +488,44 @@ class VaultStorage:
         dirs. Shared by list_entries and the background vault watcher so
         both agree on exactly which files count.
         """
-        skip_dirs = {self.pdf_dir, self.docx_dir}
-        for p in self.vault_dir.rglob("*.md"):
-            if p.name.startswith("."):
-                continue
-            if any(part.startswith(".") for part in p.relative_to(self.vault_dir).parts[:-1]):
-                continue
-            if any(p.is_relative_to(sd) for sd in skip_dirs):
-                continue
+        for p, _ in self._iter_md():
             yield p
 
+    def _iter_md(self):
+        """(path, vault-relative path) for each note, as iter_md_paths.
+
+        On Windows the walk runs in extended-length form, so folders
+        nested past MAX_PATH are still searched, and each note comes back
+        in the form it needs: plain when short, extended when long.
+        """
+        skip_dirs = {self.pdf_dir, self.docx_dir}
+        root = _win_long(self.vault_dir, force=True)
+        for p in root.rglob("*.md"):
+            rel = p.relative_to(root)
+            if p.name.startswith("."):
+                continue
+            if any(part.startswith(".") for part in rel.parts[:-1]):
+                continue
+            plain = self.vault_dir / rel
+            if any(plain.is_relative_to(sd) for sd in skip_dirs):
+                continue
+            yield _win_long(plain), rel
+
     def list_entries(self) -> list[Entry]:
-        """List .md files recursively, sorted by modified desc."""
+        """List .md files recursively, sorted by modified desc.
+
+        A note that cannot be examined is still listed, at the bottom,
+        rather than allowed to stop the listing: one unreadable file used
+        to take the whole app down before it drew a screen.
+        """
         entries = []
-        for p in self.iter_md_paths():
-            rel = p.relative_to(self.vault_dir).with_suffix("")
+        for p, rel in self._iter_md():
+            try:
+                modified = p.stat().st_mtime
+            except OSError:
+                modified = 0.0
             entries.append(Entry(
-                path=p, name=str(rel),
-                modified=p.stat().st_mtime,
+                path=p, name=str(rel.with_suffix("")), modified=modified,
             ))
         return sorted(entries, key=lambda e: e.modified, reverse=True)
 
@@ -476,8 +547,8 @@ class VaultStorage:
 
     def create_entry(self, name: str) -> Entry:
         name = safe_entry_name(name) or "untitled"
-        path = self.vault_dir / f"{name}.md"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path = _win_long(self.vault_dir / f"{name}.md")
+        _win_long(path.parent).mkdir(parents=True, exist_ok=True)
         path.touch()
         return Entry(path=path, name=name, modified=path.stat().st_mtime)
 
@@ -485,18 +556,19 @@ class VaultStorage:
         new_name = safe_entry_name(new_name) or "untitled"
         if "/" not in new_name:
             # No slash — rename within same directory
-            new_path = entry.path.parent / f"{new_name}.md"
+            new_path = _win_plain(entry.path).parent / f"{new_name}.md"
         else:
             # Has slash — resolve relative to vault root
             new_path = self.vault_dir / f"{new_name}.md"
-        new_path.parent.mkdir(parents=True, exist_ok=True)
-        entry.path.rename(new_path)
+        _win_long(new_path.parent).mkdir(parents=True, exist_ok=True)
+        _win_long(entry.path).rename(_win_long(new_path))
         if self.history is not None:
             try:
                 self.history.rename(entry.path, new_path)
             except (OSError, ValueError):
                 pass
         rel = new_path.relative_to(self.vault_dir).with_suffix("")
+        new_path = _win_long(new_path)
         return Entry(path=new_path, name=str(rel), modified=new_path.stat().st_mtime)
 
     def delete_entry(self, entry: Entry) -> None:
@@ -508,10 +580,10 @@ class VaultStorage:
         trash.mkdir(parents=True, exist_ok=True)
         dest = trash / entry.path.name
         counter = 2
-        while dest.exists():
+        while _win_long(dest).exists():
             dest = trash / f"{entry.path.stem} {counter}{entry.path.suffix}"
             counter += 1
-        shutil.move(str(entry.path), str(dest))
+        shutil.move(str(_win_long(entry.path)), str(_win_long(dest)))
 
     def list_trash(self) -> list[Path]:
         """Trashed notes, newest first."""
@@ -534,12 +606,12 @@ class VaultStorage:
         folder isn't recorded), bumping the name on collision."""
         dest = self.vault_dir / trash_path.name
         counter = 2
-        while dest.exists():
+        while _win_long(dest).exists():
             dest = self.vault_dir / (
                 f"{trash_path.stem} {counter}{trash_path.suffix}")
             counter += 1
-        shutil.move(str(trash_path), str(dest))
-        return dest
+        shutil.move(str(_win_long(trash_path)), str(_win_long(dest)))
+        return _win_long(dest)
 
     def empty_trash(self) -> int:
         """Permanently delete all trashed notes; returns the count."""
@@ -4939,9 +5011,16 @@ def create_app(storage):
                               modified=path.stat().st_mtime)
             else:
                 return
+        try:
+            content = state.storage.read_entry(entry)
+        except (OSError, UnicodeDecodeError) as exc:
+            show_notification(
+                state, f"Could not open {entry.name}: "
+                + (exc.strerror or str(exc) if isinstance(exc, OSError)
+                   else "not UTF-8 text"), duration=6.0)
+            return
         state.current_entry = entry
         state.editor_dirty = False
-        content = state.storage.read_entry(entry)
         # The note as found, before any editing: this is what catches a
         # change made in Obsidian or synced from another device, and it
         # is the version to go back to if this session goes wrong.

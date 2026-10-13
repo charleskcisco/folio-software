@@ -2134,6 +2134,74 @@ def test_note_and_citation_search_ranking():
     print("  Note and citation search ranking OK")
 
 
+def test_win_long_path_strings():
+    # Pure string logic, so it is checked on every platform.
+    short = "C:\\Users\\G\\Vault\\note.md"
+    assert folio._win_long_str(short) == short
+    long_ = "C:\\Users\\G\\OneDrive - School\\" + "folder\\" * 40 + "note.md"
+    assert len(long_) >= folio._WIN_LONG
+    ext = folio._win_long_str(long_)
+    assert ext.startswith("\\\\?\\C:\\") and folio._win_plain_str(ext) == long_
+    # Already extended: left alone. Forced: extended even when short.
+    assert folio._win_long_str(ext) == ext
+    assert folio._win_long_str(short, force=True) == "\\\\?\\" + short
+    # Network shares take the UNC form, and come back the same.
+    unc = "\\\\server\\share\\" + "x" * 250
+    assert folio._win_long_str(unc).startswith("\\\\?\\UNC\\server\\share\\")
+    assert folio._win_plain_str(folio._win_long_str(unc)) == unc
+    print("  Windows long path strings OK")
+
+
+def test_list_entries_survives_unreadable_note():
+    # One note that cannot be examined used to stop the listing -- and
+    # with it the app, before it drew a screen. A dangling link stands in
+    # for Windows' path-too-long failure, which raises the same way.
+    with tempfile.TemporaryDirectory() as td:
+        vault = Path(td) / "vault"
+        storage = VaultStorage(vault)
+        (vault / "fine.md").write_text("ok")
+        try:
+            (vault / "broken.md").symlink_to(vault / "missing-target.md")
+        except (OSError, NotImplementedError):
+            return    # no symlinks here
+        names = [e.name for e in storage.list_entries()]
+        assert names == ["fine", "broken"]
+    print("  Listing survives an unreadable note OK")
+
+
+def test_windows_long_note_round_trip():
+    # Only Windows has MAX_PATH. CI runs this on its Windows job; the
+    # case is a OneDrive vault, where one deeply filed note was enough to
+    # stop Folio starting at all.
+    if sys.platform != "win32":
+        return
+    with tempfile.TemporaryDirectory() as td:
+        vault = Path(td) / "OneDrive - A School With A Long Name" / "Vault"
+        storage = VaultStorage(vault)
+        folder = vault
+        while len(str(folder)) < 230:
+            folder = folder / "Readings from class with notes"
+        folio._win_long(folder, force=True).mkdir(parents=True, exist_ok=True)
+        note = folder / ("My Father's Game, common topic of comparison" * 2 + ".md")
+        assert len(str(note)) > 260
+        folio._win_long(note).write_text("draft", encoding="utf-8")
+
+        entries = storage.list_entries()
+        assert len(entries) == 1
+        e = entries[0]
+        assert e.modified > 0
+        assert storage.read_entry(e) == "draft"
+        storage.save_entry(e, "revised")
+        assert storage.read_entry(e) == "revised"
+        renamed = storage.rename_entry(e, "short name")
+        assert storage.read_entry(renamed) == "revised"
+        back = storage.rename_entry(renamed, e.name)
+        storage.delete_entry(back)
+        assert storage.list_entries() == []
+        assert len(storage.list_trash()) == 1
+    print("  Windows long note round trip OK")
+
+
 if __name__ == "__main__":
     print("Testing data models...")
     test_entry_dataclass()
@@ -2310,6 +2378,12 @@ if __name__ == "__main__":
     test_vault_storage_without_history_writes_none()
     test_atomic_write_text()
     print("  \u2713 Note history tests passed\n")
+
+    print("Testing Windows paths and unreadable notes...")
+    test_win_long_path_strings()
+    test_list_entries_survives_unreadable_note()
+    test_windows_long_note_round_trip()
+    print("  \u2713 Path robustness tests passed\n")
 
     print("Testing palette ranking...")
     test_palette_rank()
