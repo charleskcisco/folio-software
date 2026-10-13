@@ -2202,6 +2202,35 @@ def test_windows_long_note_round_trip():
     print("  Windows long note round trip OK")
 
 
+def test_word_wrap_hanging_space():
+    # A word that ends exactly at the margin must not jump down a line
+    # when the space after it is typed: that space hangs, undrawn.
+    import types
+    W = 10
+
+    def rows(text):
+        ti = types.SimpleNamespace(width=W, fragments=[("", text)])
+        t = folio.WordWrapProcessor().apply_transformation(ti)
+        shown = "".join(f[1] for f in t.fragments)
+        return [shown[k:k + W] for k in range(0, len(shown), W)], t
+
+    assert rows("aaaa bbbbb")[0] == ["aaaa bbbbb"]
+    assert rows("aaaa bbbbb ")[0] == ["aaaa bbbbb"]      # no jump
+    r, t = rows("aaaa bbbbb cc")
+    assert r == ["aaaa bbbbb", "cc"]
+    # Cursor after the hanging space sits at the start of the next row,
+    # and that spot maps back to it.
+    assert t.source_to_display(11) == 10 and t.display_to_source(10) == 11
+    # A word that does not fit still wraps, padded, as before.
+    r, t = rows("aaaa bbbbbb cc")
+    assert r == ["aaaa      ", "bbbbbb cc"]
+    assert t.display_to_source(7) == 5      # inside the padding
+    # Visual-line starts agree with what is drawn.
+    starts, _ = folio._word_wrap_boundaries("one two three four five six", W)
+    assert starts == [0, 8, 19]
+    print("  Word wrap hanging space OK")
+
+
 if __name__ == "__main__":
     print("Testing data models...")
     test_entry_dataclass()
@@ -2384,6 +2413,10 @@ if __name__ == "__main__":
     test_list_entries_survives_unreadable_note()
     test_windows_long_note_round_trip()
     print("  \u2713 Path robustness tests passed\n")
+
+    print("Testing word wrap...")
+    test_word_wrap_hanging_space()
+    print("  \u2713 Word wrap tests passed\n")
 
     print("Testing palette ranking...")
     test_palette_rank()

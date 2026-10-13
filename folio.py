@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import inspect
 import io
 import json
@@ -2321,24 +2322,44 @@ class MarkdownLexer(PtLexer):
 # ════════════════════════════════════════════════════════════════════════
 
 
-def _word_wrap_boundaries(text, width):
-    """Return list of source-char indices where each visual line starts.
+def _word_wrap_layout(text, width):
+    """Word-wrap one logical line for a terminal of the given width.
 
-    For example, a line that wraps into 3 visual lines returns [0, s1, s2]
-    where s1 and s2 are the source indices of the first char on lines 2 & 3.
-    Also returns padding_inserts for the processor.
+    Returns (line_starts, padding_inserts, hidden):
+      line_starts      source index of the first char of each visual line
+      padding_inserts  (index of a space, pad) -- spaces to draw after it
+                       so the next word starts on the next row
+      hidden           indexes of spaces not drawn at all
+
+    hidden is the hanging space. A word that ends exactly at the margin
+    leaves its following space nowhere to go; this used to treat that
+    space as the overflow and break at the space before, so the word just
+    finished jumped down a line the moment the space was typed. Word
+    processors let such a space hang in the margin. A terminal cannot
+    draw past its last column, so here it is simply not drawn, and the
+    next line starts after it.
     """
     if not text or width <= 0 or len(text) <= width:
-        return [0], []
+        return [0], [], []
 
     line_starts = [0]
     padding_inserts = []  # (source_index_of_space, pad_count)
+    hidden = []
     x = 0
     last_space_i = None
     last_space_x = 0
 
     for i, c in enumerate(text):
         cw = get_cwidth(c)
+        if c == ' ' and x == width and line_starts[-1] != i:
+            # The row is exactly full: this space hangs, the next row
+            # starts after it, and nothing already laid out moves.
+            hidden.append(i)
+            line_starts.append(i + 1)
+            x = 0
+            last_space_i = None
+            last_space_x = 0
+            continue
         if x + cw > width:
             if last_space_i is not None:
                 pad = width - last_space_x - 1
@@ -2356,11 +2377,19 @@ def _word_wrap_boundaries(text, width):
             last_space_x = x
         x += cw
 
-    return line_starts, padding_inserts
+    return line_starts, padding_inserts, hidden
+
+
+def _word_wrap_boundaries(text, width):
+    """(line_starts, padding_inserts) -- see _word_wrap_layout."""
+    starts, pads, _ = _word_wrap_layout(text, width)
+    return starts, pads
 
 
 class WordWrapProcessor(Processor):
-    """Insert padding at word boundaries so character-level wrap becomes word wrap."""
+    """Lay a logical line out as word-wrapped rows: padding after the
+    space where a row breaks, and nothing for a space hanging in the
+    margin. prompt_toolkit then wraps the result by character."""
 
     def apply_transformation(self, ti):
         width = ti.width
@@ -2371,53 +2400,50 @@ class WordWrapProcessor(Processor):
         if not text or len(text) <= width:
             return Transformation(ti.fragments)
 
-        _, padding_inserts = _word_wrap_boundaries(text, width)
-
-        if not padding_inserts:
+        _, padding_inserts, hidden = _word_wrap_layout(text, width)
+        if not padding_inserts and not hidden:
             return Transformation(ti.fragments)
 
-        # Insert padding spaces into the styled fragments.
         pad_dict = dict(padding_inserts)
+        hidden_set = set(hidden)
         new_fragments = []
+        # disp[i]: display column of source index i (one past the end
+        # included, for a cursor after the last character).
+        disp = []
+        d = 0
         source_pos = 0
         for style, frag_text, *rest in ti.fragments:
-            start = 0
+            run = []
             for j, c in enumerate(frag_text):
-                if source_pos + j in pad_dict:
-                    new_fragments.append((style, frag_text[start:j + 1]))
-                    new_fragments.append(('', ' ' * pad_dict[source_pos + j]))
-                    start = j + 1
-            if start < len(frag_text):
-                new_fragments.append((style, frag_text[start:]))
+                i = source_pos + j
+                disp.append(d)
+                if i in hidden_set:
+                    continue
+                run.append(c)
+                d += 1
+                if i in pad_dict:
+                    new_fragments.append((style, ''.join(run)))
+                    new_fragments.append(('', ' ' * pad_dict[i]))
+                    d += pad_dict[i]
+                    run = []
+            if run:
+                new_fragments.append((style, ''.join(run)))
             source_pos += len(frag_text)
-
-        # Build cursor-position mappings.
-        boundaries = []
-        cum = 0
-        for pos, pad in padding_inserts:
-            cum += pad
-            boundaries.append((pos + 1, cum, pad))
+        disp.append(d)
+        last = len(disp) - 1
 
         def source_to_display(i):
-            offset = 0
-            for next_start, cum_pad, _ in boundaries:
-                if i >= next_start:
-                    offset = cum_pad
-                else:
-                    break
-            return i + offset
+            return disp[min(max(i, 0), last)]
 
-        def display_to_source(i):
-            prev_cum = 0
-            for next_start, cum_pad, pad in boundaries:
-                display_boundary = next_start + prev_cum
-                if i >= display_boundary and i < display_boundary + pad:
-                    return next_start
-                elif i >= display_boundary + pad:
-                    prev_cum = cum_pad
-                else:
-                    break
-            return max(0, i - prev_cum)
+        def display_to_source(j):
+            # The last source index drawn at or before column j; a column
+            # inside padding belongs to the start of the next row.
+            k = bisect.bisect_right(disp, j) - 1
+            if k < 0:
+                return 0
+            if disp[k] < j and k < last:
+                return k + 1
+            return k
 
         return Transformation(new_fragments, source_to_display, display_to_source)
 
