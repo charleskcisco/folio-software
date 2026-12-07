@@ -18,6 +18,32 @@ else
     PY="python3"   # fall back to system python (prompt_toolkit must be installed)
 fi
 
+# Restore program files that an interrupted update left empty.
+#
+# git writes the new files and the SD card catches up later; cut the power
+# in between and the files are there with nothing in them. An empty
+# folio.py is valid Python that does nothing, so Folio "started", exited
+# cleanly, and left the deck at a bare shell with no error to explain it.
+#
+# Only files that are empty on disk but not in git are restored, so an
+# edit is never overwritten. Skipped quietly without git or a checkout.
+repair_emptied_files() {
+    command -v git >/dev/null 2>&1 || return 0
+    git -C "$SCRIPT_DIR" rev-parse --git-dir >/dev/null 2>&1 || return 0
+    local f
+    local emptied=()
+    while IFS= read -r f; do
+        if [ -f "${SCRIPT_DIR}/${f}" ] && [ ! -s "${SCRIPT_DIR}/${f}" ]; then
+            emptied+=("$f")
+        fi
+    done < <(git -C "$SCRIPT_DIR" diff --name-only 2>/dev/null)
+    [ "${#emptied[@]}" -eq 0 ] && return 0
+    echo "Restoring ${#emptied[@]} file(s) emptied by an interrupted update…"
+    git -C "$SCRIPT_DIR" checkout -- "${emptied[@]}" && sync
+}
+
+repair_emptied_files
+
 while true; do
     "$PY" "${SCRIPT_DIR}/folio.py" "$@"
     code=$?
@@ -34,6 +60,10 @@ while true; do
     echo "Updating Folio…"
     if git -C "$SCRIPT_DIR" pull --ff-only; then
         "${SCRIPT_DIR}/setup.sh" || echo "Dependency update failed; continuing with current deps."
+        # Onto the card now, not whenever the kernel gets round to it: a
+        # deck switched off straight after updating otherwise comes back
+        # with empty program files.
+        sync
     else
         echo "Update failed (git pull). Continuing with the current version."
         sleep 2

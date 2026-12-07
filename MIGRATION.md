@@ -6,20 +6,20 @@ new repository.
 
 Budget ten minutes, and do it when you are not relying on the deck.
 
-## Before you start: write down your rotation
+## Before you start: note your rotation, just in case
 
-`device-setup.sh` **overwrites `~/start-deck.sh`** from a template. That
-file holds the screen rotation, and the template's default is *no
-rotation* — so a rotated deck comes back landscape and looks broken.
-
-Read the values first:
+`device-setup.sh` rewrites `~/start-deck.sh`, which holds the screen
+rotation. It carries the rotation over and keeps a dated backup
+(`~/start-deck.sh.bak-…`) of the old file, but it is worth knowing the
+values in case a hand-edited file is laid out in a way it does not
+recognise:
 
 ```
-grep DECK_ROTATE ~/start-deck.sh
+grep -E "DECK_ROTATE|wlr-randr" ~/start-deck.sh
 ```
 
-Keep whatever it prints. On a typical writerdeck it is something like
-`DECK_ROTATE_OUTPUT="HDMI-A-1"` and `DECK_ROTATE_TRANSFORM="90"`.
+On a typical writerdeck it is `DECK_ROTATE_OUTPUT="HDMI-A-1"` and
+`DECK_ROTATE_TRANSFORM="90"`.
 
 ## 1. Clone Folio beside the old checkout
 
@@ -57,21 +57,18 @@ installs the foot terminal config, and adds the TTY1 auto-launch to
 `~/.bashrc` if it is not already there (it is guarded by a marker, so
 re-running is safe).
 
-## 4. Put the rotation back
+## 4. Check the rotation
 
-This is the step people forget, and the symptom — a sideways screen — does
-not look like a missed step.
+`device-setup.sh` prints `kept screen rotation: …` when it carried the
+rotation over. If it says `no screen rotation set` on a deck that was
+rotated, put the values back by hand:
 
 ```
 nano ~/start-deck.sh
 ```
 
 Set `DECK_ROTATE_OUTPUT` and `DECK_ROTATE_TRANSFORM` to the values from
-before. Or, in one line:
-
-```
-sed -i 's|^DECK_ROTATE_OUTPUT=.*|DECK_ROTATE_OUTPUT="${DECK_ROTATE_OUTPUT:-HDMI-A-1}"|' ~/start-deck.sh
-```
+before, or copy them from the `~/start-deck.sh.bak-…` file it left.
 
 ## 5. Reboot
 
