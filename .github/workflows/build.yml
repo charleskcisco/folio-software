@@ -149,9 +149,13 @@ jobs:
       - uses: msys2/setup-msys2@v2
         if: runner.os == 'Windows'
         with:
-          msystem: MINGW64
+          # UCRT64, not MINGW64: MSYS2 has dropped aspell from MINGW64,
+          # and the install fails with "target not found". UCRT64 builds
+          # link Windows' own Universal C Runtime, which is part of every
+          # Windows 10 and 11, so students need nothing extra.
+          msystem: UCRT64
           update: false
-          install: mingw-w64-x86_64-aspell mingw-w64-x86_64-aspell-en
+          install: mingw-w64-ucrt-x86_64-aspell mingw-w64-ucrt-x86_64-aspell-en
 
       - name: Assemble aspell (Windows)
         if: runner.os == 'Windows'
@@ -160,7 +164,7 @@ jobs:
           set -eux
           out="$(cygpath -u "$RUNNER_TEMP")/aspell"
           mkdir -p "$out/bin" "$out/lib/aspell-0.60"
-          cp /mingw64/bin/aspell.exe "$out/bin/"
+          cp /ucrt64/bin/aspell.exe "$out/bin/"
           # Asked of aspell rather than assumed, like the pandoc and typst
           # paths above. Data and dictionaries are merged into one
           # directory because folio.py passes the same path for both.
@@ -174,8 +178,8 @@ jobs:
           # usually no filter DLLs, and a literal '*.dll' handed to ldd
           # fails the step (this shell runs with pipefail).
           shopt -s nullglob
-          ldd /mingw64/bin/aspell.exe "$out"/lib/aspell-0.60/*.dll \
-            | awk '$3 ~ "^/mingw64/" {print $3}' | sort -u \
+          ldd /ucrt64/bin/aspell.exe "$out"/lib/aspell-0.60/*.dll \
+            | awk '$3 ~ "^/ucrt64/" {print $3}' | sort -u \
             | xargs -r cp -t "$out/bin/"
           ls -la "$out/bin"
           echo "FOLIO_ASPELL_DIR=$(cygpath -m "$out")" >> "$GITHUB_ENV"
