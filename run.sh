@@ -78,7 +78,13 @@ update_to_latest_release() {
 }
 
 while true; do
-    "$PY" "${SCRIPT_DIR}/folio.py" "$@"
+    # Imported, not run as a script: Python caches an imported module's
+    # compiled bytecode in __pycache__ but recompiles a script on every
+    # launch, which for folio.py on a Pi Zero 2 W was 0.66s each time.
+    # main() exits with 42 and 43 itself, so the codes are unchanged; a
+    # corrupt or stale cache is simply recompiled.
+    "$PY" -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); import folio; folio.main()' \
+        "$SCRIPT_DIR" "$@"
     code=$?
 
     if [ "$code" -eq 43 ]; then
