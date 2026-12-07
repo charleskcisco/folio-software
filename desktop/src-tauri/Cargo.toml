@@ -1,6 +1,6 @@
 [package]
 name = "folio-desktop"
-version = "0.1.4"
+version = "0.1.5"
 description = "Folio — distraction-free composition"
 authors = ["Charles Cisco"]
 edition = "2021"
