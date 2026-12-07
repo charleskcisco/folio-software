@@ -2109,6 +2109,41 @@ def test_release_status():
     print("  Release status OK")
 
 
+def test_memoized_layout_division():
+    # The remembered answer must be exactly prompt_toolkit's own, first
+    # time and every time after, across arbitrary pane sizes and weights.
+    import random
+    from prompt_toolkit.layout import containers as ptc
+    from prompt_toolkit.layout.containers import HSplit, VSplit, Window
+    from prompt_toolkit.layout.dimension import Dimension as D
+    from prompt_toolkit.layout.screen import WritePosition
+    vw, hh = ptc.VSplit._divide_widths, ptc.HSplit._divide_heights
+    if not getattr(vw, "_folio_memo", False):
+        return   # not patched on this prompt_toolkit version
+    rnd = random.Random(7)
+
+    def dim():
+        lo = rnd.randint(0, 5)
+        kind = rnd.random()
+        if kind < 0.3:
+            return D.exact(lo)
+        if kind < 0.6:
+            return D(weight=rnd.randint(1, 4))
+        return D(min=lo, preferred=lo + rnd.randint(0, 30),
+                 max=lo + rnd.randint(30, 200), weight=rnd.randint(1, 3))
+
+    for _ in range(300):
+        n = rnd.randint(1, 6)
+        cols = VSplit([Window(width=dim()) for _ in range(n)])
+        rows = HSplit([Window(height=dim()) for _ in range(n)])
+        w, h = rnd.randint(1, 200), rnd.randint(1, 60)
+        wp = WritePosition(0, 0, w, h)
+        for _ in range(2):   # first call fills the memo, second reads it
+            assert vw(cols, w) == vw._original(cols, w)
+            assert hh(rows, wp) == hh._original(rows, wp)
+    print("  Memoized layout division OK")
+
+
 def _stamp(dt):
     return dt.astimezone(folio.timezone.utc).strftime(folio.NoteHistory._STAMP)
 
@@ -2423,6 +2458,7 @@ if __name__ == "__main__":
     test_typst_str()
     test_typst_wrapper()
     test_typst_font_args()
+    test_memoized_layout_division()
     test_release_status()
     test_templates_accept_every_wrapper_argument()
     test_subtitle_in_docx_filters()

@@ -37,7 +37,10 @@ from prompt_toolkit.layout.containers import (
     ConditionalContainer, DynamicContainer, Float, FloatContainer,
     HSplit, VSplit, Window, WindowAlign,
 )
-from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.data_structures import Point
+from prompt_toolkit.layout.controls import (
+    BufferControl, FormattedTextControl, UIContent, UIControl,
+)
 from prompt_toolkit.layout.dimension import Dimension as D
 from prompt_toolkit.layout.layout import Layout
 from prompt_toolkit.layout.processors import Processor, Transformation
@@ -492,25 +495,56 @@ class VaultStorage:
         for p, _ in self._iter_md():
             yield p
 
-    def _iter_md(self):
-        """(path, vault-relative path) for each note, as iter_md_paths.
+    def _walk_md(self):
+        """(full path, vault-relative path) of each note, as strings.
 
+        The one walk behind the listing and the background watcher, so the
+        two can never disagree about which files count. os.walk on plain
+        strings, not pathlib's rglob: per-file Path objects, relative_to
+        and is_relative_to cost about a second for 823 notes on a Pi Zero
+        2 W, and the watcher's walk held the interpreter long enough to
+        stall the screen mid-scroll every thirty seconds.
+
+        Hidden folders and the pdf/docx export folders are never entered.
         On Windows the walk runs in extended-length form, so folders
-        nested past MAX_PATH are still searched, and each note comes back
-        in the form it needs: plain when short, extended when long.
+        nested past MAX_PATH are still searched.
         """
-        skip_dirs = {self.pdf_dir, self.docx_dir}
-        root = _win_long(self.vault_dir, force=True)
-        for p in root.rglob("*.md"):
-            rel = p.relative_to(root)
-            if p.name.startswith("."):
+        root = str(_win_long(self.vault_dir, force=True))
+        skip = {os.path.normcase(str(_win_long(d, force=True)))
+                for d in (self.pdf_dir, self.docx_dir)}
+        win = sys.platform == "win32"
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                d for d in dirnames if not d.startswith(".")
+                and os.path.normcase(os.path.join(dirpath, d)) not in skip]
+            rel_dir = os.path.relpath(dirpath, root)
+            for name in filenames:
+                if name.startswith("."):
+                    continue
+                if not (name.lower() if win else name).endswith(".md"):
+                    continue
+                rel = name if rel_dir == os.curdir else os.path.join(rel_dir, name)
+                yield os.path.join(dirpath, name), rel
+
+    def _iter_md(self):
+        """(path, vault-relative Path) for each note. On Windows a path
+        comes back in the form it needs: plain when short, extended when
+        long."""
+        for _, rel in self._walk_md():
+            yield _win_long(self.vault_dir / rel), Path(rel)
+
+    def md_signature(self):
+        """A fingerprint of every note -- path, mtime, size -- that changes
+        when one is added, removed or rewritten. For the watcher."""
+        sig = []
+        for full, _ in self._walk_md():
+            try:
+                st = os.stat(full)
+            except OSError:
                 continue
-            if any(part.startswith(".") for part in rel.parts[:-1]):
-                continue
-            plain = self.vault_dir / rel
-            if any(plain.is_relative_to(sd) for sd in skip_dirs):
-                continue
-            yield _win_long(plain), rel
+            sig.append((full, st.st_mtime_ns, st.st_size))
+        sig.sort()
+        return tuple(sig)
 
     def list_entries(self) -> list[Entry]:
         """List .md files recursively, sorted by modified desc.
@@ -520,13 +554,14 @@ class VaultStorage:
         to take the whole app down before it drew a screen.
         """
         entries = []
-        for p, rel in self._iter_md():
+        for full, rel in self._walk_md():
             try:
-                modified = p.stat().st_mtime
+                modified = os.stat(full).st_mtime
             except OSError:
                 modified = 0.0
             entries.append(Entry(
-                path=p, name=str(rel.with_suffix("")), modified=modified,
+                path=_win_long(self.vault_dir / rel),
+                name=os.path.splitext(rel)[0], modified=modified,
             ))
         return sorted(entries, key=lambda e: e.modified, reverse=True)
 
@@ -2600,6 +2635,143 @@ _DOUBLE_CLICK_SECS = 0.4
 _SCROLL_ROWS = 3
 
 
+def _memoize_layout_division():
+    """Remember how prompt_toolkit divides the screen between panes.
+
+    VSplit._divide_widths and HSplit._divide_heights hand out the space
+    one cell at a time, re-summing every size at each step: about 60ms of
+    every redraw on a Pi Zero 2 W, the same answer every time while
+    scrolling a list. The answer depends only on the space available and
+    what each pane asks for (and, for heights, whether the app is
+    exiting), so it is looked up by exactly those, and prompt_toolkit's
+    own code runs whenever that combination has not been seen. The
+    layout is identical by construction.
+
+    Only for the prompt_toolkit 3.0 series these methods were read
+    from, and any surprise falls through to the original.
+    """
+    try:
+        import prompt_toolkit
+        from prompt_toolkit.layout import containers as ptc
+    except ImportError:
+        return
+    if not prompt_toolkit.__version__.startswith("3.0."):
+        return
+    vsplit_widths = ptc.VSplit._divide_widths
+    hsplit_heights = ptc.HSplit._divide_heights
+    if getattr(vsplit_widths, "_folio_memo", False):
+        return
+    cache = {}
+
+    def key(dims):
+        return tuple((d.min, d.max, d.preferred, d.weight) for d in dims)
+
+    def remember(k, compute):
+        if k not in cache:
+            if len(cache) > 512:
+                cache.clear()
+            cache[k] = compute()
+        hit = cache[k]
+        return None if hit is None else list(hit)
+
+    def divide_widths(self, width):
+        try:
+            dims = [c.preferred_width(width) for c in self._all_children]
+            k = ("w", id(self), width, key(dims))
+        except Exception:
+            return vsplit_widths(self, width)
+        return remember(k, lambda: vsplit_widths(self, width))
+
+    def divide_heights(self, write_position):
+        try:
+            if not self.children:
+                return []
+            w, h = write_position.width, write_position.height
+            dims = [c.preferred_height(w, h) for c in self._all_children]
+            k = ("h", id(self), w, h, get_app().is_done, key(dims))
+        except Exception:
+            return hsplit_heights(self, write_position)
+        return remember(k, lambda: hsplit_heights(self, write_position))
+
+    divide_widths._folio_memo = True
+    divide_widths._original = vsplit_widths
+    divide_heights._original = hsplit_heights
+    ptc.VSplit._divide_widths = divide_widths
+    ptc.HSplit._divide_heights = divide_heights
+
+
+_memoize_layout_division()
+
+
+class _ListControl(UIControl):
+    """Draws a SelectableList one visible row at a time.
+
+    A FormattedTextControl rebuilt every row of the list on every redraw
+    -- four times per keypress, three of them only so the layout could
+    ask how tall the list wanted to be. With the deck's 823 notes that
+    was about 150ms of each 330ms arrow press on a Pi Zero 2 W. Here the
+    layout's questions are answered by counting, and prompt_toolkit asks
+    for the rows it is about to draw and no others.
+
+    Drawn exactly as before: the same rows and padding, a blank line
+    above each section header after the first, and the empty last line
+    that text ending in a newline gave the old control.
+    """
+
+    def __init__(self, sl):
+        self._sl = sl
+
+    def is_focusable(self):
+        return True
+
+    def get_key_bindings(self):
+        return self._sl._kb
+
+    def preferred_width(self, max_available_width):
+        sl = self._sl
+        if not sl.items:
+            return get_cwidth("  (empty)")
+        width = sl._render_width or 0
+        return max((get_cwidth(sl._row(i, width)[1])
+                    for i in range(len(sl.items))), default=0)
+
+    def preferred_height(self, width, max_available_height, wrap_lines,
+                         get_line_prefix):
+        sl = self._sl
+        return 2 if not sl.items else len(sl._line_map()) + 1
+
+    def create_content(self, width, height):
+        sl = self._sl
+        sl._render_width = width
+        if not sl.items:
+            empty = [("class:select-list.empty", "  (empty)")]
+            return UIContent(get_line=lambda i: empty if i == 0 else [],
+                             line_count=2, cursor_position=Point(0, 0))
+        lines = sl._line_map()
+
+        def get_line(n):
+            if n >= len(lines) or lines[n] is None:
+                return []
+            return [sl._row(lines[n], width)]
+
+        try:
+            y = lines.index(sl.selected_index)
+        except ValueError:
+            y = 0
+        return UIContent(get_line=get_line, line_count=len(lines) + 1,
+                         cursor_position=Point(0, y))
+
+    def mouse_handler(self, mouse_event):
+        sl = self._sl
+        lines = sl._line_map() if sl.items else []
+        y = mouse_event.position.y
+        if y >= len(lines):
+            return NotImplemented
+        # A header's blank line belongs to it, so the wheel works there.
+        index = lines[y] if lines[y] is not None else lines[y + 1]
+        return sl._mouse_handler(index)(mouse_event)
+
+
 class SelectableList:
     """Navigable list widget. Items are (id, label) pairs."""
 
@@ -2661,18 +2833,7 @@ class SelectableList:
                         sl.on_navigate()
 
         self._render_width = 0
-        self.control = FormattedTextControl(
-            self._get_text, focusable=True, key_bindings=self._kb,
-        )
-        # Wrap create_content to capture the actual panel width.
-        _orig_cc = self.control.create_content
-        _sl = self
-
-        def _cc(width, height, _orig=_orig_cc):
-            _sl._render_width = width
-            return _orig(width, height)
-
-        self.control.create_content = _cc
+        self.control = _ListControl(self)
         self.window = Window(
             content=self.control, style="class:select-list", wrap_lines=False,
         )
@@ -2771,34 +2932,33 @@ class SelectableList:
                 j = self._scan(self.selected_index, -1)
             self.selected_index = j or 0
 
-    def _get_text(self):
-        if not self.items:
-            return [("class:select-list.empty", "  (empty)\n")]
-        width = self._render_width or 0
-        result = []
-        for i, item in enumerate(self.items):
-            iid, label = item[0], item[1]
-            if iid is None:   # section header: dim, non-selectable
-                prefix = "" if i == 0 else "\n"
-                # Handler attached even here, so the wheel keeps working
-                # when the pointer happens to rest on a header.
-                result.append(("class:form-label bold", f"{prefix} {label}\n",
-                               self._mouse_handler(i)))
-                continue
-            right = item[2] if len(item) > 2 else ""
-            style = "class:select-list.selected" if i == self.selected_index else ""
-            if i == self.selected_index:
-                result.append(("[SetCursorPosition]", ""))
-            left = f"  {label}"
-            if right and width:
-                pad = max(2, width - get_cwidth(left) - len(right))
-                line = f"{left}{' ' * pad}{right}\n"
-            elif right:
-                line = f"{left}  {right}\n"
-            else:
-                line = f"{left}\n"
-            result.append((style, line, self._mouse_handler(i)))
-        return result
+    def _line_map(self):
+        """Item index for each drawn line: a header after the first is
+        preceded by a blank line (None)."""
+        key = (id(self.items), len(self.items))
+        if getattr(self, "_lines_key", None) != key:
+            lines = []
+            for i, item in enumerate(self.items):
+                if item[0] is None and i > 0:
+                    lines.append(None)
+                lines.append(i)
+            self._lines, self._lines_key = lines, key
+        return self._lines
+
+    def _row(self, i, width):
+        """(style, text) for item i, as drawn at width."""
+        item = self.items[i]
+        if item[0] is None:   # section header: dim, non-selectable
+            return "class:form-label bold", f" {item[1]}"
+        right = item[2] if len(item) > 2 else ""
+        style = "class:select-list.selected" if i == self.selected_index else ""
+        left = f"  {item[1]}"
+        if right and width:
+            pad = max(2, width - get_cwidth(left) - len(right))
+            return style, f"{left}{' ' * pad}{right}"
+        if right:
+            return style, f"{left}  {right}"
+        return style, left
 
     def set_items(self, items):
         self.items = items
@@ -5802,7 +5962,7 @@ def create_app(storage):
 
     def _md_signature():
         try:
-            return _vault_signature(state.storage.iter_md_paths())
+            return state.storage.md_signature()
         except OSError:
             return None
 
