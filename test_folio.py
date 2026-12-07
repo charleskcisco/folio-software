@@ -2048,6 +2048,32 @@ def test_spell_check_without_aspell():
     print("  Spell check without aspell OK")
 
 
+def test_typst_font_args():
+    # Deck: bundled fonts only, when typst knows the flag. Desktop: system
+    # fonts stay (Aptos headings). Old typst: no flag, export still works.
+    saved_host = os.environ.pop("FOLIO_HOST", None)
+    saved_cache = dict(folio._typst_flag_cache)
+    try:
+        fonts = ["--font-path", str(folio._FONTS_DIR)]
+        folio._typst_flag_cache[("t", "--ignore-system-fonts")] = True
+        assert folio._typst_font_args("t") == fonts + ["--ignore-system-fonts"]
+        folio._typst_flag_cache[("old", "--ignore-system-fonts")] = False
+        assert folio._typst_font_args("old") == fonts
+        os.environ["FOLIO_HOST"] = "desktop"
+        assert folio._typst_font_args("t") == fonts
+        # A typst that cannot even be run is treated as not supporting it.
+        folio._typst_flag_cache.clear()
+        assert not folio._typst_supports("/nonexistent/typst", "--ignore-system-fonts")
+    finally:
+        folio._typst_flag_cache.clear()
+        folio._typst_flag_cache.update(saved_cache)
+        if saved_host is None:
+            os.environ.pop("FOLIO_HOST", None)
+        else:
+            os.environ["FOLIO_HOST"] = saved_host
+    print("  Typst font args OK")
+
+
 def _stamp(dt):
     return dt.astimezone(folio.timezone.utc).strftime(folio.NoteHistory._STAMP)
 
@@ -2361,6 +2387,7 @@ if __name__ == "__main__":
     test_format_export_date()
     test_typst_str()
     test_typst_wrapper()
+    test_typst_font_args()
     test_templates_accept_every_wrapper_argument()
     test_subtitle_in_docx_filters()
     test_typst_template_exists()

@@ -1549,6 +1549,48 @@ def _template_name(yaml: dict) -> str:
     return _TEMPLATES.get(key, _DEFAULT_TEMPLATE)
 
 
+_typst_flag_cache: dict = {}
+
+
+def _typst_supports(typst: str, flag: str) -> bool:
+    """Whether this typst's compile command accepts flag. Asked, once."""
+    key = (typst, flag)
+    if key not in _typst_flag_cache:
+        try:
+            r = subprocess.run([typst, "compile", "--help"], capture_output=True,
+                               encoding="utf-8", errors="replace", timeout=20,
+                               **_no_console())
+            _typst_flag_cache[key] = flag in r.stdout
+        except (OSError, subprocess.SubprocessError):
+            _typst_flag_cache[key] = False
+    return _typst_flag_cache[key]
+
+
+def _typst_font_args(typst: str) -> list:
+    """typst's font options: the bundled fonts, and on the deck nothing else.
+
+    Unless told otherwise typst reads every font on the machine before it
+    sets a word. On the deck that is ~2,000 files -- LibreOffice brings
+    most of them -- and on a Pi Zero 2 W it took 35 of a 200-paragraph
+    export's 45 seconds. Ignoring them took it to 0.4s with the same
+    output: the templates name the bundled De Gruyter faces first, and
+    typst's built-in fonts cover what those lack (code, Hebrew, a few
+    symbols) as well as the deck's system fonts did.
+
+    Not on the desktop. The default template's headings ask for Aptos,
+    which many Macs and Windows PCs have and the deck never does, so the
+    flag there would change how documents look, not just how fast they
+    render. And only where the installed typst knows the flag: a deck
+    that has not updated typst in a while must keep exporting.
+    """
+    if not _FONTS_DIR.is_dir():
+        return []
+    args = ["--font-path", str(_FONTS_DIR)]
+    if not _is_desktop() and _typst_supports(typst, "--ignore-system-fonts"):
+        args.append("--ignore-system-fonts")
+    return args
+
+
 def _typst_wrapper(yaml: dict, body_name: str) -> str:
     """Source for the main .typ: configure the template, include the body.
 
@@ -6091,8 +6133,8 @@ def create_app(storage):
                 # minimal writerdeck misses every family the template asks
                 # for and typst quietly substitutes its own default.
                 typst_args = [typst, "compile", "--root", tmp_dir]
-                if _FONTS_DIR.is_dir():
-                    typst_args += ["--font-path", str(_FONTS_DIR)]
+                typst_args += await loop.run_in_executor(
+                    None, _typst_font_args, typst)
                 typst_args += [str(Path(tmp_dir) / "main.typ"), str(pdf_path)]
                 show_notification(
                     state, "Exporting… (2/2) Rendering PDF", duration=_PROGRESS_SHOWN)
