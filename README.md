@@ -154,6 +154,8 @@ This functionality mirrors two Obsidian plugins that I designed for my own perso
 | /   | Search        |
 | ^u (x2) | (Check for) update        |
 
+Updating installs the newest *published release*, not the latest work in progress, so a deck only ever runs a version that has been released. A deck already on something newer stays where it is. Afterwards the checkout sits at that release's tag, so update with ^u rather than `git pull`.
+
 ### Exports
 
 | Key | Action              |

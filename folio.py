@@ -1591,6 +1591,50 @@ def _typst_font_args(typst: str) -> list:
     return args
 
 
+_RELEASE_TAG = re.compile(r"^v\d+\.\d+\.\d+$")
+
+
+def _release_status(app_dir: Path):
+    """(newest release tag, commits this checkout is behind it), or None.
+
+    Decks update to the newest *published release*, not to whatever was
+    last pushed to main: a release is a version someone chose to ship,
+    and a push may be half a piece of work. GitHub creates a release's
+    tag when it is published, never for a draft, so tags are exactly the
+    published releases. run.sh's update does the same thing in bash;
+    keep the two in step.
+
+    0 behind when the checkout already contains the release -- including
+    a deck set up from main after it, which stays put until a newer
+    release, rather than going backwards. None when the check cannot run:
+    no git, offline, no releases yet.
+    """
+    def git(*args, timeout=10):
+        return subprocess.run(["git", "-C", str(app_dir), *args],
+                              capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=timeout)
+    try:
+        if git("fetch", "--quiet", "--tags", "--force", "origin",
+               timeout=20).returncode != 0:
+            return None  # offline or fetch error: don't trust refs
+        r = git("tag", "-l", "v*", "--sort=-v:refname")
+        tags = [t for t in r.stdout.split() if _RELEASE_TAG.match(t)]
+        if r.returncode != 0 or not tags:
+            return None
+        tag = tags[0]
+        r = git("merge-base", "--is-ancestor", tag, "HEAD")
+        if r.returncode == 0:
+            return tag, 0
+        if r.returncode != 1:
+            return None
+        r = git("rev-list", "--count", f"HEAD..{tag}")
+        if r.returncode != 0:
+            return None
+        return tag, int(r.stdout.strip() or "0")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def _typst_wrapper(yaml: dict, body_name: str) -> str:
     """Source for the main .typ: configure the template, include the body.
 
@@ -5839,21 +5883,8 @@ def create_app(storage):
         loop = asyncio.get_running_loop()
 
         def _count_behind():
-            try:
-                r = subprocess.run(
-                    ["git", "-C", str(_APP_DIR), "fetch", "--quiet"],
-                    capture_output=True, timeout=20)
-                if r.returncode != 0:
-                    return None  # offline or fetch error: don't trust refs
-                r = subprocess.run(
-                    ["git", "-C", str(_APP_DIR), "rev-list", "--count",
-                     "HEAD..@{u}"],
-                    capture_output=True, text=True, timeout=10)
-                if r.returncode == 0:
-                    return int((r.stdout or "0").strip() or "0")
-            except (OSError, subprocess.SubprocessError, ValueError):
-                return None
-            return None
+            status = _release_status(_APP_DIR)
+            return None if status is None else status[1]
 
         n = await loop.run_in_executor(None, _count_behind)
         if n and n > 0:
