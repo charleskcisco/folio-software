@@ -6,7 +6,7 @@
 #   FOLIO_VAULT=~/notes ./run.sh     # custom vault directory
 #
 # Self-update: the app exits with code 42 when the user chooses to update
-# (^u). This launcher loop then moves to the newest release, reinstalls
+# (^u). This launcher loop then pulls the latest code, reinstalls
 # dependencies, and relaunches — so the user never drops to a shell. Any
 # other exit (^Q quit, ^S shutdown, crash) just ends the loop normally.
 
@@ -44,39 +44,6 @@ repair_emptied_files() {
 
 repair_emptied_files
 
-# Move to the newest published release. Returns 0 after updating, 3 when
-# already there (or past it), 1 when it could not.
-#
-# Releases, not the tip of main: a release is a version someone chose to
-# ship, and a push to main may be half a piece of work -- a deck that
-# updated at the wrong moment got it. GitHub creates a release's tag when
-# it is published, never for a draft. The checkout is left detached at
-# the tag, so a manual `git pull` refuses rather than quietly leaving the
-# release track. folio.py's _release_status makes the same decision for
-# the "Update available" notice; keep the two in step.
-update_to_latest_release() {
-    git -C "$SCRIPT_DIR" fetch --quiet --tags --force origin 2>/dev/null || {
-        echo "Update failed: could not reach GitHub."
-        return 1
-    }
-    local tag
-    tag="$(git -C "$SCRIPT_DIR" tag -l 'v*' --sort=-v:refname \
-           | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)"
-    if [ -z "$tag" ]; then
-        echo "No published release found."
-        return 1
-    fi
-    if git -C "$SCRIPT_DIR" merge-base --is-ancestor "$tag" HEAD; then
-        echo "Already up to date (${tag})."
-        return 3
-    fi
-    echo "Updating to ${tag}…"
-    git -C "$SCRIPT_DIR" checkout --quiet --detach "$tag" || {
-        echo "Update failed: files on this deck have local changes."
-        return 1
-    }
-}
-
 while true; do
     # Imported, not run as a script: Python caches an imported module's
     # compiled bytecode in __pycache__ but recompiles a script on every
@@ -97,21 +64,19 @@ while true; do
 
     # Update requested.
     echo "Updating Folio…"
-    update_to_latest_release
-    status=$?
-    if [ "$status" -eq 0 ]; then
+    if git -C "$SCRIPT_DIR" pull --ff-only; then
         "${SCRIPT_DIR}/setup.sh" || echo "Dependency update failed; continuing with current deps."
         # Onto the card now, not whenever the kernel gets round to it: a
         # deck switched off straight after updating otherwise comes back
         # with empty program files.
         sync
-    elif [ "$status" -ne 3 ]; then
-        echo "Continuing with the current version."
+    else
+        echo "Update failed (git pull). Continuing with the current version."
         sleep 2
     fi
     # exec a fresh launcher rather than looping.
     #
-    # The update has just rewritten this file underneath a running bash,
+    # git pull has just rewritten this file underneath a running bash,
     # which reads a script incrementally by byte offset -- so continuing
     # the loop can resume at an offset that is now the middle of a
     # different line. exec replaces the process and re-reads from the

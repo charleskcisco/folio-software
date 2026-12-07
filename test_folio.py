@@ -2074,41 +2074,6 @@ def test_typst_font_args():
     print("  Typst font args OK")
 
 
-def test_release_status():
-    # Decks follow published releases (tags), never the tip of main.
-    import shutil as sh, subprocess as sp
-    if not sh.which("git"):
-        return
-    def g(cwd, *a):
-        sp.run(["git", "-C", str(cwd), *a], check=True, capture_output=True)
-    with tempfile.TemporaryDirectory() as td:
-        td = Path(td)
-        g(td, "init", "-q", "--bare", "origin.git")
-        g(td, "clone", "-q", "origin.git", "dev")
-        dev = td / "dev"
-        g(dev, "config", "user.email", "t@t")
-        g(dev, "config", "user.name", "t")
-        for msg, tag in (("one", "v0.1.9"), ("two", "v0.1.10"),
-                         ("three", "v0.2.0-beta"), ("four", None)):
-            (dev / "f").write_text(msg)
-            g(dev, "add", "f")
-            g(dev, "commit", "-qm", msg)
-            if tag:
-                g(dev, "tag", tag)
-        g(dev, "push", "-q", "origin", "HEAD:main", "--tags")
-
-        g(td, "clone", "-q", "origin.git", "old")
-        g(td / "old", "checkout", "-q", "--detach", "v0.1.9")
-        # Newest by version, not by name; a pre-release is not a release.
-        assert folio._release_status(td / "old") == ("v0.1.10", 1)
-        g(td, "clone", "-q", "origin.git", "ahead")
-        # Past the newest release: up to date, never a step backwards.
-        assert folio._release_status(td / "ahead") == ("v0.1.10", 0)
-        g(td / "old", "remote", "set-url", "origin", str(td / "gone.git"))
-        assert folio._release_status(td / "old") is None   # offline
-    print("  Release status OK")
-
-
 def test_memoized_layout_division():
     # The remembered answer must be exactly prompt_toolkit's own, first
     # time and every time after, across arbitrary pane sizes and weights.
@@ -2459,7 +2424,6 @@ if __name__ == "__main__":
     test_typst_wrapper()
     test_typst_font_args()
     test_memoized_layout_division()
-    test_release_status()
     test_templates_accept_every_wrapper_argument()
     test_subtitle_in_docx_filters()
     test_typst_template_exists()
