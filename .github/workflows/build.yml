@@ -87,7 +87,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           uv venv --managed-python --python 3.12 .venv
-          uv pip install --python .venv/bin/python prompt_toolkit pygments pyinstaller
+          uv pip install --python .venv/bin/python prompt_toolkit pygments pyinstaller pytest
 
       # Downloaded from the projects' own releases rather than a package
       # manager, so the version is the one named above on every runner.
@@ -186,6 +186,20 @@ jobs:
       - name: Freeze Folio
         shell: bash
         run: ./freeze.sh
+
+      # Spell check through the frozen build's own aspell, under a
+      # student's conditions rather than the runner's: no UTF-8 locale, a
+      # path with spaces, and on Windows nothing but Windows on PATH. Until
+      # this ran, Windows spell check had never been tested at all, and it
+      # had never worked on a real essay.
+      - name: Test the frozen build's spell check
+        shell: bash
+        env:
+          FOLIO_TEST_APP_DIR: dist/folio/_internal
+        run: |
+          py=python
+          [ -x .venv/bin/python ] && py=.venv/bin/python
+          "$py" -m pytest -q test_folio.py -k "bundled_aspell or without_aspell"
 
       - name: Install frontend dependencies
         working-directory: desktop

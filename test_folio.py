@@ -1932,16 +1932,16 @@ def test_color_schemes():
 
 
 def test_aspell_argv():
-    # The deck runs whatever aspell the system has, with exactly the
-    # arguments it always had. Only a build that ships aspell/ beside the
-    # script redirects to the bundled copy and its dictionaries.
+    # The deck runs whatever aspell the system has. Only a build that
+    # ships aspell/ beside the script redirects to the bundled copy and its
+    # dictionaries. Both always say UTF-8: see _aspell_argv.
     import folio as J
     orig = J._APP_DIR
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
             J._APP_DIR = Path(tmpdir)
             assert J._aspell_argv("list", "--lang=en_US") == [
-                "aspell", "list", "--lang=en_US"]
+                "aspell", "--encoding=utf-8", "list", "--lang=en_US"]
 
             name = "aspell.exe" if sys.platform == "win32" else "aspell"
             exe = Path(tmpdir) / "aspell" / "bin" / name
@@ -1953,11 +1953,99 @@ def test_aspell_argv():
             assert f"--data-dir={data}" in argv
             assert f"--dict-dir={data}" in argv
             assert f"--home-dir={Path.home()}" in argv
+            assert "--encoding=utf-8" in argv
             # Options before the command, the command and its arguments
             # last and in order.
             assert argv[-2:] == ["list", "--lang=en_US"]
     finally:
         J._APP_DIR = orig
+
+
+def _bundled_aspell_root():
+    """A directory holding aspell/ as a build ships it, or None.
+
+    FOLIO_TEST_APP_DIR names a frozen build's _internal folder -- CI sets
+    it after freezing, which is the only way the Windows copy is ever
+    exercised. Otherwise a local toolchain's, if there is one.
+    """
+    env = os.environ.get("FOLIO_TEST_APP_DIR")
+    candidates = [Path(env)] if env else [
+        Path(__file__).parent / "builds" / t
+        for t in ("arm64-toolchain", "intel-toolchain")]
+    for root in candidates:
+        name = "aspell.exe" if sys.platform == "win32" else "aspell"
+        if (root / "aspell" / "bin" / name).is_file():
+            return root
+    if env:
+        raise AssertionError(f"FOLIO_TEST_APP_DIR={env} has no aspell/")
+    return None
+
+
+def test_spell_check_with_bundled_aspell():
+    # The bundled aspell, run exactly as the app runs it, under the
+    # conditions a student's machine has and a build machine does not: no
+    # UTF-8 locale; installed under a path with spaces, like Program
+    # Files; and on Windows nothing on PATH but Windows itself, so none of
+    # Git's or MSYS2's DLLs can stand in for one the bundle forgot.
+    import asyncio, shutil as sh
+    root = _bundled_aspell_root()
+    if root is None:
+        return
+    saved = {k: os.environ.get(k) for k in ("LANG", "LC_ALL", "LC_CTYPE", "PATH")}
+    orig = folio._APP_DIR
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            app = Path(td) / "Program Files" / "Folio App"
+            sh.copytree(root / "aspell", app / "aspell")
+            folio._APP_DIR = app
+            for k in ("LANG", "LC_ALL", "LC_CTYPE"):
+                os.environ.pop(k, None)
+            os.environ["LC_ALL"] = "C"
+            if sys.platform == "win32":
+                windir = os.environ.get("SystemRoot", r"C:\Windows")
+                os.environ["PATH"] = os.pathsep.join(
+                    [os.path.join(windir, "System32"), windir])
+
+            text = "She said “recieve” — a naïve café error.\n"
+            misspelled, sugg = asyncio.run(folio._spell_check(text, "en_US"))
+            assert "recieve" in misspelled, misspelled
+            assert "receive" in sugg.get("recieve", []), sugg
+            # Accents come back intact, not as broken bytes.
+            assert all("\ufffd" not in w for w in misspelled), misspelled
+
+            # A failure is reported, never mistaken for a clean document.
+            try:
+                asyncio.run(folio._spell_check(text, "xx_XX"))
+            except folio.SpellCheckError as exc:
+                assert str(exc).startswith("Spell check failed"), exc
+            else:
+                raise AssertionError("a missing dictionary went unreported")
+    finally:
+        folio._APP_DIR = orig
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    print("  Bundled aspell spell check OK")
+
+
+def test_spell_check_without_aspell():
+    import asyncio
+    orig, path = folio._APP_DIR, os.environ.get("PATH", "")
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            folio._APP_DIR = Path(td)
+            os.environ["PATH"] = td
+            try:
+                asyncio.run(folio._spell_check("anything", "en_US"))
+            except folio.SpellCheckError as exc:
+                assert "aspell not found" in str(exc)
+            else:
+                raise AssertionError("no aspell, yet no error")
+    finally:
+        folio._APP_DIR, os.environ["PATH"] = orig, path
+    print("  Spell check without aspell OK")
 
 
 def _stamp(dt):
@@ -2425,6 +2513,8 @@ if __name__ == "__main__":
 
     print("Testing aspell command line...")
     test_aspell_argv()
+    test_spell_check_with_bundled_aspell()
+    test_spell_check_without_aspell()
     print("  \u2713 aspell tests passed\n")
 
     print("=" * 50)

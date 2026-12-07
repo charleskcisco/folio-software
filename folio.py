@@ -2856,22 +2856,100 @@ def _aspell_argv(*args: str) -> list:
     find on its own.
 
     A source checkout has no aspell/ directory, so the deck runs the system
-    aspell exactly as it always has.
+    aspell, as it always has.
+
+    --encoding=utf-8 always, bundled or not. Left to itself aspell takes
+    its encoding from the locale, and where there is no UTF-8 locale --
+    always on Windows, and on a deck whose session sets none -- it reads
+    Folio's UTF-8 as Latin-1: every curly quote or accented letter came
+    back as a broken byte sequence, the UTF-8 decode of aspell's answer
+    raised, and spell check died without a word. Any essay pasted from
+    Word or Obsidian has curly quotes, so on Windows that was nearly every
+    essay.
     """
     root = _APP_DIR / "aspell"
     exe = root / "bin" / ("aspell.exe" if sys.platform == "win32" else "aspell")
     if exe.is_file():
         data = root / "lib" / "aspell-0.60"
         return [str(exe), f"--data-dir={data}", f"--dict-dir={data}",
-                f"--home-dir={Path.home()}", *args]
-    return ["aspell", *args]
+                f"--home-dir={Path.home()}", "--encoding=utf-8", *args]
+    return ["aspell", "--encoding=utf-8", *args]
+
+
+class SpellCheckError(Exception):
+    """aspell could not check the text. The message is for the user."""
+
+
+async def _aspell_run(args, text: str) -> str:
+    """Run aspell with text on stdin and return what it printed.
+
+    Raises SpellCheckError rather than returning nothing, because nothing
+    is what a clean document looks like: an aspell that could not start,
+    or could not find its dictionaries, used to report "No misspellings
+    found." aspell's own complaint goes to folio.log.
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *_aspell_argv(*args),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            **_no_console(),
+        )
+        out, err = await proc.communicate(input=text.encode("utf-8"))
+    except FileNotFoundError:
+        raise SpellCheckError(
+            "aspell not found — install it to use spell check.") from None
+    except OSError as exc:
+        raise SpellCheckError(
+            f"Spell check could not start aspell: {exc.strerror or exc}") from None
+    if proc.returncode != 0:
+        lines = err.decode("utf-8", errors="replace").strip().splitlines()
+        detail = lines[-1] if lines else f"aspell exited with status {proc.returncode}"
+        print(f"aspell {' '.join(args)} failed ({proc.returncode}): "
+              f"{err.decode('utf-8', errors='replace').strip()}", file=sys.stderr)
+        raise SpellCheckError(f"Spell check failed: {detail[:70]}")
+    return out.decode("utf-8", errors="replace")
+
+
+async def _spell_check(text: str, lang: str):
+    """(misspelled words, {lowercased word: suggestions}) for text.
+
+    Suggestions are a nicety: if that second pass fails, the misspellings
+    are still returned, just without suggestions.
+    """
+    out = await _aspell_run(("list", f"--lang={lang}"), text)
+    misspelled = sorted(set(w for w in out.splitlines() if w.strip()))
+    suggestions = {}
+    if not misspelled:
+        return misspelled, suggestions
+    try:
+        # Each word behind "^", which tells -a mode to check the rest of
+        # the line as text: a word that began with one of its command
+        # characters (*, &, @, #, ...) would otherwise be obeyed.
+        out = await _aspell_run(("-a", f"--lang={lang}"),
+                                "".join(f"^{w}\n" for w in misspelled))
+    except SpellCheckError:
+        return misspelled, suggestions
+    for line in out.splitlines():
+        if line.startswith("&"):
+            parts = line.split()
+            raw = line.split(":", 1)[1] if ":" in line else ""
+            suggestions[parts[1].lower()] = [
+                w.strip() for w in raw.split(",") if w.strip()]
+        elif line.startswith("#"):
+            parts = line.split()
+            if len(parts) >= 2:
+                suggestions[parts[1].lower()] = []
+    return misspelled, suggestions
 
 
 def _aspell_dicts():
     """Installed aspell dictionary names, or [] when unavailable."""
     try:
         r = subprocess.run(_aspell_argv("dump", "dicts"),
-                           capture_output=True, text=True, timeout=5)
+                           capture_output=True, encoding="utf-8",
+                           errors="replace", timeout=5, **_no_console())
         if r.returncode == 0:
             return sorted(set(r.stdout.split()))
     except (OSError, subprocess.SubprocessError):
@@ -4450,16 +4528,11 @@ class SpellCheckPanel:
 
     async def _add_to_dict_async(self, word):
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *_aspell_argv("-a",
-                              f"--lang={self.state.spell_lang or 'en_US'}"),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            await proc.communicate(input=f"*{word}\n#\n".encode())
-        except Exception:
-            pass
+            await _aspell_run(
+                ("-a", f"--lang={self.state.spell_lang or 'en_US'}"),
+                f"*{word}\n#\n")
+        except SpellCheckError as exc:
+            show_notification(self.state, f"Not added to dictionary: {exc}")
         word_lower = word.lower()
         self.occurrences = [(w, p) for w, p in self.occurrences
                             if w.lower() != word_lower]
@@ -7379,47 +7452,14 @@ def create_app(storage):
                     spell_text = (" " * fm.end() + text[fm.end():]) if fm else text
                     spell_text = re.sub(r"@\S+", lambda m: " " * len(m.group()), spell_text)
                     try:
-                        proc = await asyncio.create_subprocess_exec(
-                            *_aspell_argv("list",
-                                          f"--lang={state.spell_lang or 'en_US'}"),
-                            stdin=asyncio.subprocess.PIPE,
-                            stdout=asyncio.subprocess.PIPE,
-                            stderr=asyncio.subprocess.DEVNULL,
-                        )
-                        stdout, _ = await proc.communicate(input=spell_text.encode())
-                        misspelled = list(set(
-                            w for w in stdout.decode().splitlines() if w.strip()
-                        ))
-                    except FileNotFoundError:
-                        show_notification(state, "aspell not found — install it to use spell check.")
+                        misspelled, sugg_map = await _spell_check(
+                            spell_text, state.spell_lang or "en_US")
+                    except SpellCheckError as exc:
+                        show_notification(state, str(exc), duration=6.0)
                         return
                     if not misspelled:
                         show_notification(state, "No misspellings found.")
                         return
-                    # Get suggestions via aspell -a pipe mode
-                    sugg_map = {}
-                    try:
-                        proc2 = await asyncio.create_subprocess_exec(
-                            *_aspell_argv("-a",
-                                          f"--lang={state.spell_lang or 'en_US'}"),
-                            stdin=asyncio.subprocess.PIPE,
-                            stdout=asyncio.subprocess.PIPE,
-                            stderr=asyncio.subprocess.DEVNULL,
-                        )
-                        words_input = "\n".join(misspelled) + "\n"
-                        stdout2, _ = await proc2.communicate(input=words_input.encode())
-                        for line in stdout2.decode().splitlines():
-                            if line.startswith("&"):
-                                parts = line.split()
-                                w = parts[1].lower()
-                                raw = line.split(":", 1)[1] if ":" in line else ""
-                                sugg_map[w] = [s.strip() for s in raw.split(",") if s.strip()]
-                            elif line.startswith("#"):
-                                parts = line.split()
-                                if len(parts) >= 2:
-                                    sugg_map[parts[1].lower()] = []
-                    except Exception:
-                        pass
                     # Find all occurrences sorted by position
                     occurrences = []
                     for word in misspelled:
