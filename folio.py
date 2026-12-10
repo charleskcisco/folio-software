@@ -3878,7 +3878,7 @@ def create_app(storage):
             show_notification(state, f"Could not start filebrowser: {exc}")
             return
         state.share_url = f"http://{_lan_ip()}:{FILEBROWSER_PORT}"
-        show_notification(state, f"Sharing vault at {state.share_url}", duration=6)
+        show_notification(state, f"Sharing notes at {state.share_url}", duration=6)
         get_app().invalidate()
 
     def _stop_filebrowser(notify=True):
@@ -4162,7 +4162,7 @@ def create_app(storage):
                  "  (applies on restart)"))
         items += [
             (None, "Folio"),
-            ("vault", f"Vault: {state.storage.vault_dir}"),
+            ("vault", f"Directory: {state.storage.vault_dir}"),
             ("folders",
              f"Show folder names: {'on' if state.show_folders else 'off'}"),
         ]
@@ -4306,8 +4306,8 @@ def create_app(storage):
                                 state, "Could not write foot.ini.")
                 elif choice == "vault":
                     d = InputDialog(
-                        title="Vault root",
-                        label_text="Path to vault:",
+                        title="Directory",
+                        label_text="The folder in which notes reside:",
                         initial=str(state.storage.vault_dir),
                         ok_text="Save")
                     val = await show_dialog_as_float(state, d)
@@ -4315,7 +4315,7 @@ def create_app(storage):
                         p = Path(val).expanduser()
                         if not p.is_dir():
                             show_notification(
-                                state, "Not a directory — vault unchanged.")
+                                state, "Not a folder — directory unchanged.")
                             continue
                         if p == state.storage.vault_dir:
                             continue
