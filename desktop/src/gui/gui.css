@@ -193,6 +193,21 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 0; }
 .setting-label { min-width: 0; overflow-wrap: anywhere; }
 .setting .seg, .setting select, .setting .btn { flex: none; }
+.hotkeys { display: flex; flex-direction: column; }
+.hotkeys p { margin: 4px 0 0; min-height: 1.2em; }
+.kbd-btn {
+  min-width: 96px; height: 28px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--field); font-variant-numeric: tabular-nums; padding: 0 10px;
+}
+.kbd-btn.unset { color: var(--muted); }
+.kbd-btn.recording { border-color: var(--accent); color: var(--accent); }
+.context-menu {
+  position: fixed; z-index: 20; min-width: 180px; padding: 5px; display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 12px 30px rgba(0,0,0,.35);
+}
+.context-menu button { text-align: left; border: 0; background: transparent; padding: 5px 10px; border-radius: 5px; }
+.context-menu button:hover { background: var(--sel); }
+.context-sep { height: 1px; background: var(--line); margin: 4px 2px; }
 .setting select {
   background: var(--field); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
   padding: 5px 8px; font: inherit;

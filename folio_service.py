@@ -62,6 +62,9 @@ _SETTINGS = {
     # whether the desktop editor underlines misspellings as you type.
     "interface": lambda v: v in ("gui", "terminal"),
     "spell_underline": lambda v: isinstance(v, bool),
+    # Desktop hotkeys: command id -> combination, "" for none.
+    "keybindings": lambda v: isinstance(v, dict) and all(
+        isinstance(k, str) and isinstance(c, str) and len(c) < 40 for k, c in v.items()),
 }
 
 

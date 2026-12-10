@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Service, ServiceError, CHANGED_ON_DISK } from "./service";
 import { createEditor, type Editor } from "./editor";
 import { rank } from "./rules";
+import { bindable, comboFromEvent, formatCombo, RESERVED } from "./keys";
 import "./gui.css";
 
 type Note = { path: string; name: string; modified: number; pinned: boolean };
@@ -21,7 +22,7 @@ const S = {
   notes: [] as Note[],
   query: "",
   view: "empty" as "empty" | "editor" | "exports",
-  panel: "" as "" | "outline" | "history" | "spell",
+  panel: "" as "" | "history" | "spell",
   detailsOpen: false,
   detailsMode: "form" as "form" | "yaml",
   autosaveSecs: 30,
@@ -32,6 +33,7 @@ const S = {
   pdfEngine: "typst",
   vault: "",
   tools: {} as Record<string, boolean>,
+  keys: {} as Record<string, string>,   // command id -> combination ("" = none)
 };
 
 type Doc = {
@@ -259,7 +261,7 @@ function renderList() {
   const rest = searching ? S.notes : S.notes.filter((n) => !n.pinned);
   const row = (n: Note) => el("button", {
     class: "row" + (doc?.path === n.path && S.view === "editor" ? " on" : ""),
-    title: n.name, onClick: () => openNote(n.path),
+    title: n.name, onClick: () => openNote(n.path), onContextmenu: (e: MouseEvent) => noteMenu(n, e),
   }, el("span", { class: "name", text: n.name }), el("span", { class: "date", text: shortDate(n.modified) }));
   if (pinned.length) {
     $list.append(el("div", { class: "heading", text: "Pinned" }), ...pinned.map(row));
@@ -549,15 +551,7 @@ function panelHead(title: string, extra?: Node) {
 async function renderPanel() {
   if (!doc) return;
   $panel.innerHTML = "";
-  if (S.panel === "outline") {
-    const heads = await svc.call<{ line: number; level: number; title: string }[]>("outline", { text: editor.getText() });
-    $panel.append(panelHead("Outline"));
-    if (!heads.length) $panel.append(el("p", { class: "muted", text: "No headings yet." }));
-    for (const h of heads) {
-      $panel.append(el("button", { class: "outline-row", style: `padding-left: ${8 + (h.level - 1) * 14}px`,
-        text: h.title, onClick: () => goToLine(h.line) }));
-    }
-  } else if (S.panel === "history") {
+  if (S.panel === "history") {
     await renderHistory();
   } else if (S.panel === "spell") {
     await renderSpelling();
@@ -745,45 +739,59 @@ function overlay(content: HTMLElement, opts: { top?: boolean; modal?: boolean } 
   return close;
 }
 
-type Command = { label: string; hint?: string; run: () => void; when?: () => boolean };
+type Command = { id: string; label: string; run: () => void; when?: () => boolean };
 
+/** The palette works on the note in front of you, as on the deck; the
+ *  rest of the app is reached through its own buttons and menus. */
 function commands(): Command[] {
-  const inNote = () => S.view === "editor" && !!doc;
   return [
-    { label: "New note", hint: `${MOD}N`, run: newNote },
-    { label: "Export as PDF", run: () => runExport("pdf"), when: inNote },
-    { label: "Export as Word document", hint: ".docx", run: () => runExport("docx"), when: inNote },
-    { label: "Find and replace", hint: `${MOD}F`, run: openFind, when: inNote },
-    { label: "Insert citation", run: insertCitation, when: inNote },
-    { label: "Insert footnote", run: () => editCommand("edit.footnote").catch(fail), when: inNote },
-    { label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); }, when: inNote },
-    { label: "Version history", run: () => { S.panel = ""; togglePanel("history"); }, when: inNote },
-    { label: "Outline", hint: `${MOD}O`, run: () => togglePanel("outline"), when: inNote },
-    { label: "Rename note", run: renameNote, when: inNote },
-    { label: "Duplicate note", run: duplicateNote, when: inNote },
-    { label: "Pin note", run: () => pinNote(true), when: () => inNote() && !isPinned() },
-    { label: "Unpin note", run: () => pinNote(false), when: () => inNote() && isPinned() },
-    { label: "Move note to trash", run: trashNote, when: inNote },
-    { label: `Show note in ${isMac ? "Finder" : "File Explorer"}`, run: () => doc && svc.call("files.reveal", { path: doc.path }), when: inNote },
-    { label: "Hide sidebar", hint: SIDEBAR_KEY, run: () => toggleSidebar(false),
-      when: () => !document.body.classList.contains("no-sidebar") },
-    { label: "Show sidebar", hint: SIDEBAR_KEY, run: () => toggleSidebar(true),
-      when: () => document.body.classList.contains("no-sidebar") },
-    { label: "Settings", hint: `${MOD},`, run: openSettings },
-    { label: "Light theme", run: () => setScheme("light"), when: () => S.dark },
-    { label: "Dark theme", run: () => setScheme("dark"), when: () => !S.dark },
+    { id: "export-pdf", label: "Export as PDF", run: () => runExport("pdf") },
+    { id: "export-docx", label: "Export as Word document", run: () => runExport("docx") },
+    { id: "find", label: "Find and replace", run: openFind },
+    { id: "citation", label: "Insert citation", run: insertCitation },
+    { id: "footnote", label: "Insert footnote", run: () => editCommand("edit.footnote").catch(fail) },
+    { id: "spell", label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); } },
+    { id: "history", label: "Version history", run: () => { S.panel = ""; togglePanel("history"); } },
+    { id: "outline", label: "Outline", run: openOutline },
   ];
 }
 
-function openPalette() {
-  const input = el("input", { type: "text", placeholder: "Type a command", "aria-label": "Search commands" });
+const DEFAULT_KEYS: Record<string, string> = { find: "Mod+F", outline: "Mod+O" };
+
+/** Each command's combination: the default, unless Settings changed it. */
+function keyFor(id: string): string {
+  return id in S.keys ? S.keys[id] : DEFAULT_KEYS[id] ?? "";
+}
+
+/** A hotkey pressed anywhere -- before the editor sees it, so a binding
+ *  wins over the editor's own. */
+function onCommandKey(e: KeyboardEvent) {
+  if (!document.getElementById("overlay")!.hidden) return;
+  if (S.view !== "editor" || !doc) return;
+  const combo = comboFromEvent(e);
+  if (!combo) return;
+  const cmd = commands().find((c) => keyFor(c.id) === combo);
+  if (!cmd || (cmd.when && !cmd.when())) return;
+  e.preventDefault();
+  e.stopPropagation();
+  cmd.run();
+}
+
+// ── Pickers: the palette, citations, the outline ─────────────────────────
+
+type PickItem = { label: string; hint?: string; indent?: number; run: () => void };
+
+/** A search box over a list, as the palette is: typing ranks the items
+ *  the way Folio ranks everything; arrows, Page Up/Down and Enter. */
+function picker(o: { label: string; placeholder: string; items: PickItem[]; empty: string; limit?: number }) {
+  const input = el("input", { type: "text", placeholder: o.placeholder, "aria-label": o.placeholder });
   const list = el("div", { class: "palette-list", role: "listbox" });
   let sel = 0;
-  let shown: Command[] = [];
+  let shown: PickItem[] = [];
   let rows: HTMLElement[] = [];
-  // One highlight, moved by the arrow keys or the pointer, and kept in
-  // view by scrolling the list itself -- scrollIntoView would also scroll
-  // the overlay around it, which is what shifted the rows sideways.
+  // Scrolling the list moves rows under a still pointer, and WebKit then
+  // reports the pointer as moving: only a real move takes the highlight.
+  let pointer = "";
   const highlight = (i: number, scroll = true) => {
     rows[sel]?.classList.remove("on");
     sel = Math.max(0, Math.min(i, rows.length - 1));
@@ -796,16 +804,22 @@ function openPalette() {
       list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight + 6;
   };
   const draw = () => {
-    const all = commands().filter((c) => !c.when || c.when());
-    shown = all.map((c, i) => ({ c, i, r: rank(input.value, c.label) }))
-      .filter((x) => x.r !== null).sort((a, b) => a.r! - b.r! || a.i - b.i).map((x) => x.c);
+    shown = o.items.map((it, i) => ({ it, i, r: rank(input.value, it.label) }))
+      .filter((x) => x.r !== null).sort((a, b) => a.r! - b.r! || a.i - b.i)
+      .map((x) => x.it).slice(0, o.limit ?? 500);
     list.innerHTML = "";
-    rows = shown.map((c, i) => el("button", { class: "palette-row", tabindex: "-1",
-      onClick: () => { close(); c.run(); },
-      onMousemove: () => { if (i !== sel) highlight(i, false); } },
-      el("span", { text: c.label }), el("span", { class: "muted", text: c.hint ?? "" })));
+    rows = shown.map((it, i) => el("button", { class: "palette-row", tabindex: "-1",
+      style: it.indent ? `padding-left: ${11 + it.indent * 16}px` : "",
+      onClick: () => { close(); it.run(); },
+      onMousemove: (e: MouseEvent) => {
+        const at = `${e.screenX},${e.screenY}`;
+        if (at === pointer) return;
+        pointer = at;
+        if (i !== sel) highlight(i, false);
+      } },
+      el("span", { text: it.label }), el("span", { class: "muted", text: it.hint ?? "" })));
     list.append(...rows);
-    if (!shown.length) list.append(el("div", { class: "none", text: "No commands match." }));
+    if (!shown.length) list.append(el("div", { class: "none", text: input.value ? "Nothing matches." : o.empty }));
     list.scrollTop = 0;
     sel = 0;
     highlight(0);
@@ -819,10 +833,29 @@ function openPalette() {
     if (e.key === "End" && !input.value) { e.preventDefault(); highlight(rows.length - 1); }
     if (e.key === "Enter" && shown[sel]) { e.preventDefault(); close(); shown[sel].run(); }
   });
-  const close = overlay(el("div", { class: "palette", role: "dialog", "aria-label": "Commands" },
+  const close = overlay(el("div", { class: "palette", role: "dialog", "aria-label": o.label },
     el("label", { class: "palette-input" }, icon("search", 16), input), list), { top: true });
   draw();
   input.focus();
+}
+
+function openPalette() {
+  if (S.view !== "editor" || !doc) { toast("Open a note to use commands."); return; }
+  picker({
+    label: "Commands", placeholder: "Type a command", empty: "No commands.",
+    items: commands().filter((c) => !c.when || c.when()).map((c) => ({
+      label: c.label, hint: keyFor(c.id) ? formatCombo(keyFor(c.id)) : "", run: c.run,
+    })),
+  });
+}
+
+async function openOutline() {
+  if (!doc) return;
+  const heads = await svc.call<{ line: number; level: number; title: string }[]>("outline", { text: editor.getText() });
+  picker({
+    label: "Outline", placeholder: "Go to heading", empty: "No headings yet.",
+    items: heads.map((h) => ({ label: h.title, indent: h.level - 1, run: () => goToLine(h.line) })),
+  });
 }
 
 function prompt(title: string, label: string, initial: string, okText: string): Promise<string | null> {
@@ -864,50 +897,91 @@ async function newNote() {
   } catch (e) { fail(e); }
 }
 
-async function renameNote() {
-  if (!doc) return;
-  const name = await prompt("Rename note", "Name", doc.name, "Rename");
-  if (!name || name === doc.name) return;
-  if (!(await save())) return;
+function noteName(path: string): string {
+  return S.notes.find((n) => n.path === path)?.name ?? path.split(/[\\/]/).pop()!.replace(/\.md$/, "");
+}
+
+async function renameNote(path: string) {
+  const old = noteName(path);
+  const name = await prompt("Rename note", "Name", old, "Rename");
+  if (!name || name === old) return;
+  const open = doc?.path === path;
+  if (open && !(await save())) return;
   try {
-    const n = await svc.call<Note>("notes.rename", { path: doc.path, name });
-    doc.path = n.path; doc.name = n.name;
-    doc.mtime = (await svc.call<{ mtime_ns: string }>("notes.read", { path: n.path })).mtime_ns;
-    renderCrumb();
+    const n = await svc.call<Note>("notes.rename", { path, name });
+    if (open && doc) {
+      doc.path = n.path; doc.name = n.name;
+      doc.mtime = (await svc.call<{ mtime_ns: string }>("notes.read", { path: n.path })).mtime_ns;
+      renderCrumb();
+    }
     await refreshList();
   } catch (e) { fail(e); }
 }
 
-async function duplicateNote() {
-  if (!doc) return;
-  await save();
+async function duplicateNote(path: string) {
+  if (doc?.path === path) await save();
   try {
-    const r = await svc.call<{ name: string }>("notes.duplicate", { path: doc.path });
+    const r = await svc.call<{ name: string }>("notes.duplicate", { path });
     toast(`Copied to “${r.name}”.`);
     refreshList();
   } catch (e) { fail(e); }
 }
 
-function isPinned() { return !!doc && !!S.notes.find((n) => n.path === doc!.path)?.pinned; }
-
-async function pinNote(pinned: boolean) {
-  if (!doc) return;
-  await svc.call("notes.pin", { path: doc.path, pinned }).catch(fail);
+async function pinNote(path: string, pinned: boolean) {
+  await svc.call("notes.pin", { path, pinned }).catch(fail);
   refreshList();
 }
 
-async function trashNote() {
-  if (!doc) return;
-  const path = doc.path, name = doc.name;
-  await save();
-  await svc.call("notes.close", { path, text: currentText() }).catch(() => {});
+async function trashNote(path: string) {
+  const name = noteName(path);
+  if (doc?.path === path) {
+    await save();
+    await svc.call("notes.close", { path, text: currentText() }).catch(() => {});
+  }
   try {
     await svc.call("notes.trash", { path });
-    doc = null;
-    setView("empty");
+    if (doc?.path === path) { doc = null; setView("empty"); }
     toast(`Moved “${name}” to the trash.`);
     refreshList();
   } catch (e) { fail(e); }
+}
+
+type MenuAction = { label: string; run: () => void } | "-";
+
+/** Right-click on a note: the platform's own menu in the app; drawn in
+ *  the page when running in a browser for development. */
+async function noteMenu(n: Note, e: MouseEvent) {
+  e.preventDefault();
+  const actions: MenuAction[] = [
+    { label: n.pinned ? "Unpin" : "Pin", run: () => pinNote(n.path, !n.pinned) },
+    { label: "Rename…", run: () => renameNote(n.path) },
+    { label: "Duplicate", run: () => duplicateNote(n.path) },
+    "-",
+    { label: `Show in ${isMac ? "Finder" : "File Explorer"}`, run: () => svc.call("files.reveal", { path: n.path }) },
+    "-",
+    { label: "Move to Trash", run: () => trashNote(n.path) },
+  ];
+  if ("__TAURI_INTERNALS__" in window) {
+    const { Menu, MenuItem, PredefinedMenuItem } = await import("@tauri-apps/api/menu");
+    const items = await Promise.all(actions.map((a) => a === "-"
+      ? PredefinedMenuItem.new({ item: "Separator" })
+      : MenuItem.new({ text: a.label, action: () => a.run() })));
+    await (await Menu.new({ items })).popup();
+    return;
+  }
+  const menu = el("div", { class: "context-menu", role: "menu", style: `left: ${e.clientX}px; top: ${e.clientY}px` },
+    ...actions.map((a) => a === "-" ? el("div", { class: "context-sep" })
+      : el("button", { role: "menuitem", text: a.label, onClick: () => { menu.remove(); a.run(); } })));
+  document.body.append(menu);
+  const away = (ev: Event) => {
+    if (ev instanceof KeyboardEvent && ev.key !== "Escape") return;
+    if (ev.target instanceof Node && menu.contains(ev.target)) return;
+    menu.remove();
+    window.removeEventListener("mousedown", away, true);
+    window.removeEventListener("keydown", away, true);
+  };
+  window.addEventListener("mousedown", away, true);
+  window.addEventListener("keydown", away, true);
 }
 
 async function insertCitation() {
@@ -916,30 +990,10 @@ async function insertCitation() {
     toast(r.error === "no_file" || !r.file ? "No .bib file found in the vault." : `.bib error: ${r.error}`);
     return;
   }
-  const input = el("input", { type: "text", placeholder: "Search citations", "aria-label": "Search citations" });
-  const list = el("div", { class: "palette-list" });
-  let sel = 0, shown: string[] = [];
-  const pick = (key: string) => {
-    close();
-    editor.insert(`[@${key}]`);
-  };
-  const draw = () => {
-    shown = r.citekeys.map((k, i) => ({ k, i, s: rank(input.value, k) }))
-      .filter((x) => x.s !== null).sort((a, b) => a.s! - b.s! || a.i - b.i).map((x) => x.k).slice(0, 200);
-    sel = Math.min(sel, Math.max(0, shown.length - 1));
-    list.innerHTML = "";
-    shown.forEach((k, i) => list.append(el("button", { class: "palette-row" + (i === sel ? " on" : ""), text: k, onClick: () => pick(k) })));
-  };
-  input.addEventListener("input", () => { sel = 0; draw(); });
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); sel = Math.min(sel + 1, shown.length - 1); draw(); }
-    if (e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(sel - 1, 0); draw(); }
-    if (e.key === "Enter" && shown[sel]) { e.preventDefault(); pick(shown[sel]); }
+  picker({
+    label: "Insert citation", placeholder: "Search citations", empty: "No citations.", limit: 200,
+    items: r.citekeys.map((k) => ({ label: k, run: () => editor.insert(`[@${k}]`) })),
   });
-  const close = overlay(el("div", { class: "palette", role: "dialog", "aria-label": "Insert citation" },
-    el("label", { class: "palette-input" }, icon("search", 16), input), list), { top: true });
-  draw();
-  input.focus();
 }
 
 // ── Export ───────────────────────────────────────────────────────────────
@@ -1050,7 +1104,7 @@ function onKey(e: KeyboardEvent) {
   if (k === "y" && !isMac) { e.preventDefault(); document.execCommand("redo"); return; }
   const actions: Record<string, () => void> = {
     p: openPalette, s: () => { save(doc?.conflict ?? false).then(renderBanner); },
-    n: newNote, o: () => togglePanel("outline"), f: openFind, ",": openSettings,
+    n: newNote, ",": openSettings,
   };
   if (actions[k] && !e.shiftKey) { e.preventDefault(); actions[k](); }
 }
@@ -1087,6 +1141,60 @@ function settingRow(label: string, control: HTMLElement, note = ""): HTMLElement
   return el("div", { class: "setting" },
     el("div", { class: "setting-label" }, label, note ? el("div", { class: "muted small", text: note }) : ""),
     control);
+}
+
+/** Settings' Hotkeys: each command's combination, which a click records
+ *  anew. Escape cancels; Delete or Backspace clears it. */
+function hotkeyRows(): HTMLElement {
+  const box = el("div", { class: "hotkeys" });
+  const note = el("p", { class: "muted small", text: "" });
+  const draw = () => {
+    box.innerHTML = "";
+    for (const c of commands()) {
+      const combo = keyFor(c.id);
+      const btn = el("button", { class: "kbd-btn" + (combo ? "" : " unset"),
+        text: combo ? formatCombo(combo) : "Not set", "aria-label": `Hotkey for ${c.label}` });
+      btn.addEventListener("click", () => record(c, btn));
+      box.append(el("div", { class: "setting" }, el("div", { class: "setting-label", text: c.label }), btn));
+    }
+    const changed = Object.keys(S.keys).length > 0;
+    box.append(note, el("div", { class: "row-btns end" },
+      el("button", { class: "btn quiet small", text: "Restore defaults", disabled: !changed,
+        onClick: async () => { S.keys = {}; await setSetting("keybindings", {}); note.textContent = ""; draw(); } })));
+  };
+  const record = (c: Command, btn: HTMLElement) => {
+    btn.textContent = "Press keys…";
+    btn.classList.add("recording");
+    note.textContent = "Escape cancels; Delete clears.";
+    const onKey = async (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
+      if (plain && e.key === "Escape") return finish("");
+      if (plain && (e.key === "Backspace" || e.key === "Delete")) return finish(null);
+      const combo = comboFromEvent(e);
+      if (!combo) return;                       // a modifier on its own: keep waiting
+      if (!bindable(combo)) { note.textContent = `${formatCombo(combo)} would type a character. Add ${isMac ? "⌘, ⌃ or ⌥" : "Ctrl or Alt"}.`; return; }
+      if (RESERVED.has(combo)) { note.textContent = `${formatCombo(combo)} is already used by Folio or the system.`; return; }
+      const other = commands().find((o) => o.id !== c.id && keyFor(o.id) === combo);
+      if (other) { note.textContent = `${formatCombo(combo)} is already set for ${other.label}.`; return; }
+      finish(combo);
+    };
+    // "": cancelled, leave it as it was; null: clear it; else the new combination.
+    const finish = async (combo: string | null) => {
+      window.removeEventListener("keydown", onKey, true);
+      if (combo !== "") {
+        S.keys = { ...S.keys, [c.id]: combo ?? "" };
+        if ((combo ?? "") === (DEFAULT_KEYS[c.id] ?? "")) delete S.keys[c.id];
+        await setSetting("keybindings", S.keys);
+        note.textContent = "";
+      } else note.textContent = "";
+      draw();
+    };
+    window.addEventListener("keydown", onKey, true);
+  };
+  draw();
+  return box;
 }
 
 async function openSettings() {
@@ -1131,6 +1239,8 @@ async function openSettings() {
     el("h3", { text: "Notes" }),
     settingRow("Vault", el("button", { class: "btn quiet small", text: `Show in ${isMac ? "Finder" : "File Explorer"}`,
       onClick: () => svc.call("files.reveal", { path: S.vault }) }), S.vault),
+    el("h3", { text: "Hotkeys" }),
+    hotkeyRows(),
     el("h3", { text: "Interface" }),
     settingRow("Classic interface", el("button", { class: "btn quiet small", text: "Switch…", onClick: async () => {
       if (!(await confirmDialog("Switch to the classic interface?",
@@ -1195,7 +1305,9 @@ export async function start() {
   S.spellLang = typeof cfg.spell_lang === "string" ? cfg.spell_lang : "";
   S.spellUnderline = cfg.spell_underline !== false;
   S.pdfEngine = cfg.pdf_engine || "typst";
+  S.keys = cfg.keybindings && typeof cfg.keybindings === "object" ? cfg.keybindings : {};
   applyTheme(cfg.color_scheme);
+  window.addEventListener("keydown", onCommandKey, true);
   window.addEventListener("keydown", onKey);
   await refreshList();
   // Autosave on Folio's own interval (0 = off); the list follows the
