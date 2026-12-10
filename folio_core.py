@@ -544,6 +544,36 @@ class VaultStorage:
         new_path = _win_long(new_path)
         return Entry(path=new_path, name=str(rel), modified=new_path.stat().st_mtime)
 
+    def duplicate_entry(self, entry: Entry) -> str:
+        """Copy a note to "<name> (copy)", "<name> (copy 2)", ... beside it,
+        and return the new name."""
+        base = entry.name
+        copy_name = f"{base} (copy)"
+        counter = 2
+        while (self.vault_dir / f"{copy_name}.md").exists():
+            copy_name = f"{base} (copy {counter})"
+            counter += 1
+        text = entry.path.read_text(encoding="utf-8")
+        (self.vault_dir / f"{copy_name}.md").write_text(text, encoding="utf-8")
+        return copy_name
+
+    def save_version_copy(self, entry: Entry, when: datetime, text: str) -> Entry:
+        """Save an earlier version of a note as a new note beside it, named
+        for the version's local time -- "essay (version from 28 Sep 9.54
+        AM)", numbered if that exists. Dots, not colons: a colon is illegal
+        in a Windows filename. The note itself is not touched."""
+        local = when.astimezone()
+        stamp = (f"{local.day} {local.strftime('%b')} "
+                 f"{local.hour % 12 or 12}.{local.minute:02d} "
+                 f"{'AM' if local.hour < 12 else 'PM'}")
+        base = f"{entry.name} (version from {stamp})"
+        name, n = base, 2
+        while (self.vault_dir / f"{safe_entry_name(name)}.md").exists():
+            name, n = f"{base} {n}", n + 1
+        copy = self.create_entry(name)
+        self.save_entry(copy, text)
+        return copy
+
     def save_conflict_copy(self, entry: Entry, content: str) -> str:
         """Park content in a sibling "<note> (conflict)" note and return its
         name, leaving the note itself as it is on disk. For leaving the
@@ -3138,3 +3168,53 @@ def commits_behind(app_dir: Path):
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return None
+
+
+# ── Frontmatter fields ────────────────────────────────────────────────────
+
+def frontmatter_fields(text: str):
+    """(fields, extra): Folio's own properties as a dict, every one present
+    ("" when unset), and the other top-level keys the note's frontmatter
+    holds, in order -- for a form that edits the first and leaves the
+    second alone."""
+    yaml = parse_yaml_frontmatter(text)
+    fields = {p: yaml.get(p, "") for p in _FRONTMATTER_PROPS}
+    m = re.match(r"^---\n(.*?)\n---", text, re.DOTALL)
+    extra = []
+    if m:
+        for line in m.group(1).split("\n"):
+            km = re.match(r"^([A-Za-z_][\w-]*):", line)
+            if km and km.group(1) not in _FRONTMATTER_PROPS and km.group(1) not in extra:
+                extra.append(km.group(1))
+    return fields, extra
+
+
+def set_frontmatter_fields(text: str, updates: dict) -> str:
+    """Set the given frontmatter keys, changing nothing else in the note.
+
+    A key the block has is rewritten on its line -- the last such line,
+    which is the one parse_yaml_frontmatter reads; a key it lacks is added
+    at the end of the block; a note with no block gets one, in Folio's
+    property order. Lists, comments, quoting and unknown keys elsewhere in
+    the block are left exactly as they were, so whatever the deck,
+    Obsidian or a citation setup put there survives a form edit. A value
+    cannot span lines: newlines become spaces.
+    """
+    clean = {k: " ".join(str(v).splitlines()).strip() for k, v in updates.items()}
+    m = re.match(r"^---\n(.*?)\n---", text, re.DOTALL)
+    if not m:
+        order = [p for p in _FRONTMATTER_PROPS if p in clean] + \
+                [k for k in clean if k not in _FRONTMATTER_PROPS]
+        block = "\n".join(f"{k}: {clean[k]}" for k in order)
+        return f"---\n{block}\n---\n" + text
+    lines = m.group(1).split("\n")
+    for key, value in clean.items():
+        hits = [i for i, line in enumerate(lines)
+                if line.find(":") > 0 and line[:line.find(":")].strip() == key]
+        if hits:
+            i = hits[-1]
+            indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+            lines[i] = f"{indent}{key}: {value}"
+        else:
+            lines.append(f"{key}: {value}")
+    return text[:m.start(1)] + "\n".join(lines) + text[m.end(1):]

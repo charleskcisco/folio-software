@@ -2244,6 +2244,112 @@ def test_commits_behind():
     print("  commits_behind OK")
 
 
+class _ServiceClient:
+    """folio --serve in a subprocess, spoken to as the desktop app will."""
+
+    def __init__(self, home, vault):
+        import subprocess
+        env = dict(os.environ, HOME=str(home), APPDATA=str(home / "AppData"),
+                   FOLIO_VAULT=str(vault))
+        env.pop("FOLIO_HOST", None)
+        self.proc = subprocess.Popen(
+            [sys.executable, str(Path(__file__).parent / "folio.py"), "--serve"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env)
+        self.next_id = 0
+        self.notifications = []
+        ready = self._read()
+        assert ready["method"] == "ready", ready
+
+    def _read(self):
+        import json
+        line = self.proc.stdout.readline()
+        assert line, self.proc.stderr.read().decode()
+        return json.loads(line)
+
+    def call(self, method, **params):
+        import json
+        self.next_id += 1
+        self.proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": self.next_id,
+                                           "method": method, "params": params}) + "\n").encode())
+        self.proc.stdin.flush()
+        while True:
+            msg = self._read()
+            if msg.get("id") == self.next_id:
+                return msg
+            self.notifications.append(msg)
+
+    def ok(self, method, **params):
+        reply = self.call(method, **params)
+        assert "result" in reply, reply
+        return reply["result"]
+
+    def close(self):
+        self.proc.stdin.close()
+        assert self.proc.wait(timeout=30) == 0
+        self.proc.stderr.close(); self.proc.stdout.close()
+
+
+def test_service():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        vault = td / "vault"
+        vault.mkdir()
+        svc = _ServiceClient(td, vault)
+        try:
+            info = svc.ok("app.info")
+            assert info["protocol"] == 1 and Path(info["vault"]) == vault
+            # Create, save, read; the list ranks by the core's rules.
+            note = svc.ok("notes.create", name="essay")
+            svc.ok("notes.create", name="messy")
+            text = "---\ntitle: T\ntags:\n  - a\n---\nBody text here."
+            saved = svc.ok("notes.save", path=note["path"], text=text)
+            got = svc.ok("notes.read", path=note["path"])
+            assert got["text"] == text and got["mtime_ns"] == saved["mtime_ns"]
+            assert [n["name"] for n in svc.ok("notes.list", query="ess")] == ["essay", "messy"]
+            # A note that changed underneath is not overwritten unasked.
+            os.utime(note["path"], ns=(saved["mtime_ns"] + 10**9, saved["mtime_ns"] + 10**9))
+            stale = svc.call("notes.save", path=note["path"], text="mine", base_mtime_ns=saved["mtime_ns"])
+            assert stale["error"]["code"] == -32001, stale
+            svc.ok("notes.save", path=note["path"], text=text, base_mtime_ns=saved["mtime_ns"], force=True)
+            # Frontmatter form: fields in, everything else kept.
+            fm = svc.ok("frontmatter.get", text=text)
+            assert fm["fields"]["title"] == "T" and fm["extra"] == ["tags"]
+            new = svc.ok("frontmatter.set", text=text, fields={"title": "New", "style": "mla"})["text"]
+            assert "tags:\n  - a" in new and "title: New" in new and "style: mla" in new
+            assert svc.ok("edit.bold", text="a word", cursor=3) == {"text": "a **word**", "cursor": 10}
+            assert svc.ok("replace.all", text="a\\b a", query="a", replacement="\\") == {"text": "\\\\b \\", "count": 2}
+            # History: reading recorded the note; restore as a copy.
+            versions = svc.ok("history.list", path=note["path"], text=text)
+            assert versions and versions[0]["same_as_text"]
+            copy = svc.ok("history.restore_copy", path=note["path"], version=versions[0]["version"])
+            assert copy["name"].startswith("essay (version from ")
+            assert svc.ok("history.read", version=versions[0]["version"])["text"] == text
+            # Pins, rename, duplicate, trash and restore.
+            assert svc.ok("notes.pin", path=note["path"], pinned=True) == {"pinned": True}
+            assert [n["pinned"] for n in svc.ok("notes.list") if n["name"] == "essay"] == [True]
+            renamed = svc.ok("notes.rename", path=note["path"], name="final")
+            assert renamed["name"] == "final"
+            assert svc.ok("notes.duplicate", path=renamed["path"]) == {"name": "final (copy)"}
+            svc.ok("notes.trash", path=renamed["path"])
+            trashed = svc.ok("trash.list")
+            assert [t["name"] for t in trashed] == ["final"]
+            assert Path(svc.ok("trash.restore", path=trashed[0]["path"])["path"]) == vault / "final.md"
+            # Refusals.
+            assert svc.call("notes.read", path=str(td / "outside.md"))["error"]["code"] == -32003
+            assert svc.call("no.such")["error"]["code"] == -32601
+            assert svc.call("config.set", key="vault", value="/")["error"]["code"] == -32003
+            assert svc.ok("config.set", key="autosave_secs", value=60) == {"autosave_secs": 60}
+            # Export, with progress, when the tools are here.
+            if detect_pandoc() and detect_typst():
+                out = svc.ok("export.run", path=str(vault / "final.md"), text=text, format="pdf")
+                assert Path(out["path"]).read_bytes()[:5] == b"%PDF-"
+                assert any(n.get("method") == "export.progress" for n in svc.notifications)
+        finally:
+            svc.close()
+    print("  Service OK")
+
+
 def _stamp(dt):
     return dt.astimezone(folio.timezone.utc).strftime(folio.NoteHistory._STAMP)
 
@@ -2565,6 +2671,7 @@ if __name__ == "__main__":
     test_find_and_replace()
     test_conflict_copy()
     test_commits_behind()
+    test_service()
     test_templates_accept_every_wrapper_argument()
     test_subtitle_in_docx_filters()
     test_typst_template_exists()

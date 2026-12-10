@@ -50,7 +50,7 @@ from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Button, Dialog, Label, TextArea
 
 from folio_core import (  # noqa: F401  -- re-exported for the app and its tests
-    export_note, commits_behind, find_matches, replace_all, replace_one,
+    export_note, frontmatter_fields, set_frontmatter_fields, commits_behind, find_matches, replace_all, replace_one,
     insert_footnote, insert_frontmatter, toggle_bold, toggle_italic, word_at,
     _APP_DIR, _aspell_argv, _aspell_dicts, _aspell_run, _atomic_write_text,
     _author_lastname, _autofit_tables, _bib_blocks, _BIB_GLOBALS,
@@ -3804,17 +3804,8 @@ def create_app(storage):
         if action == "copy":
             # Beside the original, named for the version's time. The
             # open note is left exactly as it is.
-            local = when.astimezone()
-            stamp = (f"{local.day} {local.strftime('%b')} "
-                     f"{local.hour % 12 or 12}.{local.minute:02d} "
-                     f"{'AM' if local.hour < 12 else 'PM'}")
-            base = f"{entry.name} (version from {stamp})"
-            name, n = base, 2
-            while (state.storage.vault_dir / f"{safe_entry_name(name)}.md").exists():
-                name, n = f"{base} {n}", n + 1
             try:
-                copy = state.storage.create_entry(name)
-                state.storage.save_entry(copy, text)
+                copy = state.storage.save_version_copy(entry, when, text)
             except OSError as exc:
                 show_notification(state, f"Could not save the copy: {exc}")
                 return
@@ -4123,15 +4114,7 @@ def create_app(storage):
         entry = _selected_entry()
         if not entry:
             return
-        # Generate copy name: "Name (copy)", "Name (copy 2)", etc.
-        base = entry.name
-        copy_name = f"{base} (copy)"
-        counter = 2
-        while (state.storage.vault_dir / f"{copy_name}.md").exists():
-            copy_name = f"{base} (copy {counter})"
-            counter += 1
-        text = entry.path.read_text(encoding="utf-8")
-        (state.storage.vault_dir / f"{copy_name}.md").write_text(text, encoding="utf-8")
+        copy_name = state.storage.duplicate_entry(entry)
         refresh_entries(entry_search.text)
         update_preview()
         show_notification(state, f"Copied to '{copy_name}'.")
@@ -5257,6 +5240,11 @@ def _run_quietly(app):
 
 
 def main() -> None:
+    # The desktop interface runs the same program as a service instead of
+    # a terminal UI; the deck never passes this.
+    if "--serve" in sys.argv[1:]:
+        from folio_service import serve
+        sys.exit(serve())
     if _env("VAULT"):
         data_dir = Path(_env("VAULT"))
     else:
