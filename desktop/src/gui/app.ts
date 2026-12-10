@@ -4,6 +4,8 @@
 // this and the deck behave identically; this file only draws and asks.
 import { invoke } from "@tauri-apps/api/core";
 import { Service, ServiceError, CHANGED_ON_DISK } from "./service";
+import { createEditor, type Editor } from "./editor";
+import { rank } from "./rules";
 import "./gui.css";
 
 type Note = { path: string; name: string; modified: number; pinned: boolean };
@@ -66,6 +68,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 const ICON = {
   plus: '<path d="M12 5v14M5 12h14"/>',
+  sidebar: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
@@ -94,25 +97,6 @@ function fail(e: unknown) {
   toast(e instanceof Error ? e.message : String(e), 6000);
 }
 
-// ── Ranking: folio_core._match_rank, for the palette's own filtering ────
-
-function rank(query: string, name: string): number | null {
-  const q = query.trim().toLowerCase();
-  const n = name.toLowerCase();
-  if (!q || n.startsWith(q)) return 0;
-  const parts = q.split(/\s+/);
-  if (parts.length > 1) {
-    const rs = parts.map((p) => rank(p, name));
-    return rs.every((r) => r !== null && r <= 2) ? Math.max(1, ...(rs as number[])) : null;
-  }
-  if (n.includes(q)) {
-    for (const m of n.matchAll(/[a-z]+|[0-9]+/g)) if (n.startsWith(q, m.index!)) return 1;
-    return 2;
-  }
-  const initials = (n.match(/[a-z]+|[0-9]+/g) || []).map((w) => w[0]).join("");
-  return q.length > 1 && initials.startsWith(q) ? 3 : null;
-}
-
 // ── Dates, as a desktop app shows them ──────────────────────────────────
 
 function shortDate(epochSecs: number): string {
@@ -128,13 +112,13 @@ function shortDate(epochSecs: number): string {
 // ── Layout ───────────────────────────────────────────────────────────────
 
 let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: HTMLElement,
-  $editorWrap: HTMLElement, $editor: HTMLTextAreaElement, $details: HTMLElement,
+  $editorWrap: HTMLElement, editor: Editor, $details: HTMLElement,
   $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement, $exportsView: HTMLElement,
   $findBar: HTMLElement;
 
 function buildLayout() {
   document.body.innerHTML = "";
-  document.body.className = "gui";
+  document.body.className = isMac ? "gui mac" : "gui";
   $search = el("input", {
     type: "search", placeholder: "Search notes", "aria-label": "Search notes",
     onInput: () => { S.query = $search.value; refreshList(); },
@@ -151,7 +135,7 @@ function buildLayout() {
       const next = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
       if (next) { e.preventDefault(); next.focus(); }
     } });
-  const sidebar = el("aside", { class: "sidebar" },
+  const sidebar = el("aside", { class: "sidebar", id: "sidebar" },
     el("div", { class: "drag", "data-tauri-drag-region": "" }),
     el("div", { class: "brand", "data-tauri-drag-region": "" },
       el("span", { class: "wordmark", text: "Folio", "data-tauri-drag-region": "" }),
@@ -161,21 +145,27 @@ function buildLayout() {
     el("div", { class: "foot" },
       el("button", { class: "foot-btn", onClick: showExports }, icon("file"), "Exports"),
       el("button", { class: "foot-btn", onClick: showTrash }, icon("trash"), "Trash")),
+    sidebarResizer(),
   );
   $crumb = el("div", { class: "crumb", "data-tauri-drag-region": "" });
   const toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
+    el("button", { class: "icon-btn plain", "aria-label": "Show or hide the sidebar",
+      title: `Sidebar (${SIDEBAR_KEY})`, onClick: () => toggleSidebar() }, icon("sidebar")),
     $crumb,
     el("button", { class: "btn quiet", onClick: openPalette }, icon("search", 14), "Commands",
       el("kbd", { text: `${MOD}P` })));
   $banner = el("div", { class: "banner", hidden: true });
   $findBar = el("div", { class: "findbar", hidden: true });
   $details = el("section", { class: "details" });
-  $editor = el("textarea", {
-    class: "editor", "aria-label": "Note", spellcheck: "false", autocorrect: "off",
-    autocapitalize: "off", writingsuggestions: "false",
-    onInput: onEdit, onKeydown: onEditorKey,
+  const editorHost = el("div", { class: "editor" });
+  editor = createEditor(editorHost, {
+    onChange: onEdit,
+    keys: [
+      { key: "Mod-b", run: () => editCommand("edit.bold").catch(fail) },
+      { key: "Mod-i", run: () => editCommand("edit.italic").catch(fail) },
+    ],
   });
-  $editorWrap = el("div", { class: "doc" }, el("div", { class: "page" }, $details, $editor));
+  $editorWrap = el("div", { class: "doc" }, el("div", { class: "page" }, $details, editorHost));
   $panel = el("aside", { class: "panel", hidden: true });
   $exportsView = el("div", { class: "exports", hidden: true });
   const empty = el("div", { class: "empty" },
@@ -187,6 +177,43 @@ function buildLayout() {
   document.body.append(sidebar, $main,
     el("div", { id: "overlay", hidden: true }),
     el("div", { id: "toast", role: "status", hidden: true }));
+}
+
+// The sidebar hides as in Finder and Notes: ⌃⌘S on a Mac, Ctrl+\ elsewhere.
+// Remembered between launches.
+const SIDEBAR_KEY = isMac ? "⌃⌘S" : "Ctrl+\\";
+function toggleSidebar(show?: boolean) {
+  const hidden = show === undefined ? !document.body.classList.contains("no-sidebar") : !show;
+  document.body.classList.toggle("no-sidebar", hidden);
+  localStorage.setItem("folio.sidebar", hidden ? "hidden" : "shown");
+}
+
+// Drag the sidebar's right edge to resize it; double-click to reset.
+const SIDEBAR_W = { min: 180, max: 480, normal: 260 };
+function setSidebarWidth(w: number) {
+  const width = Math.round(Math.min(SIDEBAR_W.max, Math.max(SIDEBAR_W.min, w)));
+  document.body.style.setProperty("--sidebar-w", `${width}px`);
+  localStorage.setItem("folio.sidebarWidth", String(width));
+}
+function sidebarResizer(): HTMLElement {
+  const handle = el("div", { class: "resizer", role: "separator", "aria-orientation": "vertical",
+    "aria-label": "Resize the sidebar", title: "Drag to resize; double-click to reset" });
+  handle.addEventListener("pointerdown", (e: PointerEvent) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing");
+    const left = document.getElementById("sidebar")!.getBoundingClientRect().left;
+    const move = (ev: PointerEvent) => setSidebarWidth(ev.clientX - left);
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      document.body.classList.remove("resizing");
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up, { once: true });
+    handle.addEventListener("lostpointercapture", up, { once: true });
+  });
+  handle.addEventListener("dblclick", () => setSidebarWidth(SIDEBAR_W.normal));
+  return handle;
 }
 
 function setView(view: typeof S.view) {
@@ -238,7 +265,7 @@ function renderList() {
 // ── Opening, editing, saving ─────────────────────────────────────────────
 
 function currentText(): string {
-  return doc ? doc.fm + $editor.value : "";
+  return doc ? doc.fm + editor.getText() : "";
 }
 
 async function openNote(path: string) {
@@ -250,14 +277,13 @@ async function openNote(path: string) {
     const { fm, body } = split(r.text);
     doc = { path, name: n?.name ?? path.split(/[\\/]/).pop()!.replace(/\.md$/, ""), fm,
             mtime: r.mtime_ns, saved: r.text, conflict: false, saving: false };
-    $editor.value = body;
+    editor.setText(body);
     setView("editor");
     renderDetails();
     renderBanner();
     renderList();
-    sizeEditor();
-    $editor.setSelectionRange(0, 0);
-    $editor.focus();
+    editor.focus();
+    scheduleSpelling(0);
     if (S.panel) renderPanel();
     updateCounts();
   } catch (e) {
@@ -333,62 +359,60 @@ async function reloadFromDisk() {
   const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path: doc.path });
   const { fm, body } = split(r.text);
   Object.assign(doc, { fm, mtime: r.mtime_ns, saved: r.text, conflict: false });
-  $editor.value = body;
-  renderDetails(); renderBanner(); sizeEditor(); updateCounts(); refreshList();
+  editor.setText(body);
+  renderDetails(); renderBanner(); updateCounts(); refreshList(); scheduleSpelling(0);
 }
 
 let countTimer = 0;
+// Save a moment after typing stops, as Obsidian does, so closing, quitting
+// or a crash loses at most that moment. The autosave interval stays as a
+// backstop; an autosave setting of 0 turns both off, as on the deck.
+let saveTimer = 0;
 function onEdit() {
-  sizeEditor();
+  clearTimeout(saveTimer);
+  if (S.autosaveSecs > 0) saveTimer = window.setTimeout(() => { if (doc && !doc.conflict) save(); }, 1000);
   renderStatus();
   clearTimeout(countTimer);
   countTimer = window.setTimeout(updateCounts, 400);
+  scheduleSpelling();
 }
 
-function sizeEditor() {
-  $editor.style.height = "auto";
-  $editor.style.height = `${$editor.scrollHeight}px`;
+// Spelling is checked by the core's aspell when typing pauses, and the
+// misspelled words underlined; the Spelling panel offers the fixes.
+let spellTimer = 0;
+let spellingOff = false;
+function scheduleSpelling(delay = 1200) {
+  clearTimeout(spellTimer);
+  if (spellingOff || !doc) return;
+  spellTimer = window.setTimeout(async () => {
+    try {
+      const r = await svc.call<{ misspelled: string[] }>("spell.check", { text: editor.getText() });
+      editor.setMisspelled(r.misspelled);
+    } catch {
+      spellingOff = true;        // no aspell here: no underlines, no retries
+    }
+  }, delay);
 }
 
 let words = 0;
 async function updateCounts() {
   if (!doc) return;
   try {
-    words = (await svc.call<{ words: number }>("counts", { text: $editor.value })).words;
+    words = (await svc.call<{ words: number }>("counts", { text: editor.getText() })).words;
     renderStatus();
   } catch { /* the count is cosmetic */ }
 }
 
-/** Replace the editor's text with new_text, keeping undo: only the changed
- *  span is rewritten, through the editing command the browser records. */
 function applyEdit(newText: string, cursor: number) {
-  const old = $editor.value;
-  let a = 0;
-  while (a < old.length && a < newText.length && old[a] === newText[a]) a++;
-  let b = 0;
-  while (b < old.length - a && b < newText.length - a &&
-         old[old.length - 1 - b] === newText[newText.length - 1 - b]) b++;
-  $editor.focus();
-  $editor.setSelectionRange(a, old.length - b);
-  document.execCommand("insertText", false, newText.slice(a, newText.length - b));
-  $editor.setSelectionRange(cursor, cursor);
-  onEdit();
+  editor.applyEdit(newText, cursor);
 }
 
 async function editCommand(method: string) {
-  const sel = $editor.selectionStart !== $editor.selectionEnd
-    ? [$editor.selectionStart, $editor.selectionEnd] : null;
+  const { from, to } = editor.selection();
+  const sel = from !== to ? [from, to] : null;
   const r = await svc.call<{ text: string; cursor: number }>(method,
-    { text: $editor.value, cursor: $editor.selectionEnd, ...(method !== "edit.footnote" ? { selection: sel } : {}) });
+    { text: editor.getText(), cursor: to, ...(method !== "edit.footnote" ? { selection: sel } : {}) });
   applyEdit(r.text, r.cursor);
-}
-
-function onEditorKey(e: KeyboardEvent) {
-  const mod = isMac ? e.metaKey : e.ctrlKey;
-  if (!mod || e.altKey) return;
-  const k = e.key.toLowerCase();
-  if (k === "b" && !e.shiftKey) { e.preventDefault(); editCommand("edit.bold").catch(fail); }
-  else if (k === "i" && !e.shiftKey) { e.preventDefault(); editCommand("edit.italic").catch(fail); }
 }
 
 // ── Document details: frontmatter as a form, or as YAML ─────────────────
@@ -519,7 +543,7 @@ async function renderPanel() {
   if (!doc) return;
   $panel.innerHTML = "";
   if (S.panel === "outline") {
-    const heads = await svc.call<{ line: number; level: number; title: string }[]>("outline", { text: $editor.value });
+    const heads = await svc.call<{ line: number; level: number; title: string }[]>("outline", { text: editor.getText() });
     $panel.append(panelHead("Outline"));
     if (!heads.length) $panel.append(el("p", { class: "muted", text: "No headings yet." }));
     for (const h of heads) {
@@ -534,14 +558,7 @@ async function renderPanel() {
 }
 
 function goToLine(line: number) {
-  const lines = $editor.value.split("\n");
-  const pos = lines.slice(0, line).reduce((n, l) => n + l.length + 1, 0);
-  $editor.focus();
-  $editor.setSelectionRange(pos, pos);
-  // Bring the line into view: the page scrolls, not the textarea.
-  const lineHeight = parseFloat(getComputedStyle($editor).lineHeight) || 28;
-  const top = $editor.offsetTop + line * lineHeight;
-  $editorWrap.scrollTo({ top: Math.max(0, top - 80), behavior: "smooth" });
+  editor.goToLine(line);
 }
 
 type Version = { version: string; when: string; label: string; words: number; same_as_text: boolean };
@@ -612,11 +629,12 @@ async function renderSpelling() {
   $panel.append(panelHead("Spelling"));
   let r: { misspelled: string[]; suggestions: Record<string, string[]> };
   try {
-    r = await svc.call("spell.check", { text: $editor.value });
+    r = await svc.call("spell.check", { text: editor.getText() });
   } catch (e) {
     $panel.append(el("p", { class: "muted", text: e instanceof Error ? e.message : String(e) }));
     return;
   }
+  editor.setMisspelled(r.misspelled);
   if (!r.misspelled.length) {
     $panel.append(el("p", { class: "muted", text: "No misspellings found." }));
     return;
@@ -628,7 +646,7 @@ async function renderSpelling() {
       el("div", { class: "spell-sugg" },
         ...sugg.slice(0, 5).map((s) => el("button", { class: "chip", text: s, onClick: () => {
           const re = new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g");
-          applyEdit($editor.value.replace(re, s), $editor.selectionEnd);
+          applyEdit(editor.getText().replace(re, s), editor.selection().to);
           renderSpelling();
         } })),
         el("button", { class: "link", text: "Add to dictionary", onClick: async () => {
@@ -653,14 +671,13 @@ function openFind() {
   const show = () => {
     status.textContent = !q.value ? "" : matches.length ? `${at + 1} of ${matches.length}` : "No matches";
     if (at >= 0) {
-      $editor.focus();
-      $editor.setSelectionRange(matches[at], matches[at] + q.value.length);
+      editor.select(matches[at], matches[at] + q.value.length);
       q.focus();
     }
   };
   const search = async () => {
-    matches = q.value ? await svc.call<number[]>("find", { text: $editor.value, query: q.value }) : [];
-    at = matches.length ? Math.max(0, matches.findIndex((m) => m >= $editor.selectionStart)) : -1;
+    matches = q.value ? await svc.call<number[]>("find", { text: editor.getText(), query: q.value }) : [];
+    at = matches.length ? Math.max(0, matches.findIndex((m) => m >= editor.selection().from)) : -1;
     show();
   };
   const step = (d: number) => { if (matches.length) { at = (at + d + matches.length) % matches.length; show(); } };
@@ -671,15 +688,15 @@ function openFind() {
     el("button", { class: "btn quiet small", text: "Replace all", onClick: async () => {
       if (!q.value) return;
       const r = await svc.call<{ text: string; count: number }>("replace.all",
-        { text: $editor.value, query: q.value, replacement: rep.value });
-      applyEdit(r.text, $editor.selectionEnd);
+        { text: editor.getText(), query: q.value, replacement: rep.value });
+      applyEdit(r.text, editor.selection().to);
       toast(`Replaced ${r.count} occurrence${r.count === 1 ? "" : "s"}.`);
       search();
     } }),
     el("button", { class: "icon-btn plain", "aria-label": "Close find", onClick: closeFind }, icon("close", 14)));
   q.focus();
 }
-function closeFind() { $findBar.hidden = true; $editor.focus(); }
+function closeFind() { $findBar.hidden = true; editor.focus(); }
 
 // ── Overlays: palette, dialogs ───────────────────────────────────────────
 
@@ -689,7 +706,7 @@ function overlay(content: HTMLElement, opts: { top?: boolean } = {}): () => void
   o.className = opts.top ? "top" : "";
   o.append(content);
   o.hidden = false;
-  const close = () => { o.hidden = true; o.innerHTML = ""; if (S.view === "editor") $editor.focus(); };
+  const close = () => { o.hidden = true; o.innerHTML = ""; if (S.view === "editor") editor.focus(); };
   o.onclick = (e) => { if (e.target === o) close(); };
   o.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
   return close;
@@ -715,6 +732,10 @@ function commands(): Command[] {
     { label: "Unpin note", run: () => pinNote(false), when: () => inNote() && isPinned() },
     { label: "Move note to trash", run: trashNote, when: inNote },
     { label: `Show note in ${isMac ? "Finder" : "File Explorer"}`, run: () => doc && svc.call("files.reveal", { path: doc.path }), when: inNote },
+    { label: "Hide sidebar", hint: SIDEBAR_KEY, run: () => toggleSidebar(false),
+      when: () => !document.body.classList.contains("no-sidebar") },
+    { label: "Show sidebar", hint: SIDEBAR_KEY, run: () => toggleSidebar(true),
+      when: () => document.body.classList.contains("no-sidebar") },
     { label: "Exports", hint: "Exported files", run: showExports },
     { label: "Trash", run: showTrash },
     { label: "Light theme", run: () => setScheme("light"), when: () => S.dark },
@@ -858,9 +879,7 @@ async function insertCitation() {
   let sel = 0, shown: string[] = [];
   const pick = (key: string) => {
     close();
-    const p = $editor.selectionEnd;
-    const ins = `[@${key}]`;
-    applyEdit($editor.value.slice(0, p) + ins + $editor.value.slice(p), p + ins.length);
+    editor.insert(`[@${key}]`);
   };
   const draw = () => {
     shown = r.citekeys.map((k, i) => ({ k, i, s: rank(input.value, k) }))
@@ -983,15 +1002,20 @@ async function setScheme(scheme: "light" | "dark") {
 // ── Keys ─────────────────────────────────────────────────────────────────
 
 function onKey(e: KeyboardEvent) {
+  if (e.defaultPrevented) return;          // CodeMirror handled it
   const mod = isMac ? e.metaKey : e.ctrlKey;
   if (!document.getElementById("overlay")!.hidden) return;
   if (e.key === "Escape") {
     if (!$findBar.hidden) { closeFind(); e.preventDefault(); return; }
     if (S.panel) { togglePanel(S.panel); e.preventDefault(); return; }
   }
-  if (!mod || e.altKey) return;
+  if ((isMac ? e.metaKey && e.ctrlKey && e.code === "KeyS" : e.ctrlKey && e.key === "\\")) {
+    e.preventDefault(); toggleSidebar(); return;
+  }
+  if (!mod || e.altKey || (isMac && e.ctrlKey)) return;
   const k = e.key.toLowerCase();
-  // The app menu has no Undo item -- see lib.rs -- so the webview does it.
+  // The app menu has no Undo item -- see lib.rs -- so the webview does it
+  // for ordinary fields. The editor's own history handles the editor.
   if (k === "z") { e.preventDefault(); document.execCommand(e.shiftKey ? "redo" : "undo"); return; }
   if (k === "y" && !isMac) { e.preventDefault(); document.execCommand("redo"); return; }
   const actions: Record<string, () => void> = {
@@ -1001,10 +1025,37 @@ function onKey(e: KeyboardEvent) {
   if (actions[k] && !e.shiftKey) { e.preventDefault(); actions[k](); }
 }
 
+// ── Closing and quitting: save first ────────────────────────────────────
+
+/** Save what's unsaved, waiting for a save already under way. Never
+ *  throws, and gives up after a few seconds so closing can't hang. */
+async function flush() {
+  const attempt = (async () => {
+    for (let i = 0; i < 40 && doc?.saving; i++) await new Promise((r) => setTimeout(r, 50));
+    if (doc && !doc.conflict) await save();
+    else if (doc?.conflict && currentText() !== doc.saved) {
+      // Changed on disk and here: keep both, as leaving the note does.
+      await svc.call("notes.conflict_copy", { path: doc.path, text: currentText() });
+    }
+  })().catch(() => {});
+  await Promise.race([attempt, new Promise((r) => setTimeout(r, 2500))]);
+}
+
+async function saveBeforeClosing() {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const { listen } = await import("@tauri-apps/api/event");
+  const { invoke } = await import("@tauri-apps/api/core");
+  await getCurrentWindow().onCloseRequested(async () => { await flush(); });
+  await listen("folio://save-and-quit", async () => { await flush(); await invoke("app_exit"); });
+}
+
 // ── Start ────────────────────────────────────────────────────────────────
 
 export async function start() {
   buildLayout();
+  toggleSidebar(localStorage.getItem("folio.sidebar") !== "hidden");
+  setSidebarWidth(Number(localStorage.getItem("folio.sidebarWidth")) || SIDEBAR_W.normal);
   setView("empty");
   try {
     await svc.start((code) => {
@@ -1027,6 +1078,7 @@ export async function start() {
   // Autosave on Folio's own interval (0 = off); the list follows the
   // vault the way the terminal's watcher does.
   if (S.autosaveSecs > 0) window.setInterval(() => { if (doc && !doc.conflict) save(); }, S.autosaveSecs * 1000);
+  await saveBeforeClosing();
   window.setInterval(() => { if (document.hasFocus()) refreshList(); }, 30_000);
   window.addEventListener("blur", () => { if (doc && !doc.conflict) save(); });
   $search.focus();

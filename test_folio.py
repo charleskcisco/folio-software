@@ -2833,3 +2833,38 @@ if __name__ == "__main__":
     print("=" * 50)
     print("All tests passed!")
     print("=" * 50)
+
+
+def test_desktop_rules_match_core():
+    """desktop/src/gui/rules.ts repeats two core rules the editor needs as
+    you type. Run the TypeScript and the Python on the same cases."""
+    import json, random, shutil, subprocess
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    rules = Path(__file__).parent / "desktop" / "src" / "gui" / "rules.ts"
+    rng = random.Random(7)
+    lines = ["- a", "- ", "-", "* [ ] task", "+ [x] ", "  - nested", "1. one",
+             "9) nine", "10. ", "  3. x", "---", "-x", "1.x", "text", "", "\t- tab",
+             "- [X] done", "12) ", "  ", "-  two spaces"]
+    for _ in range(400):
+        lines.append("".join(rng.choice([" ", "\t", "-", "*", "+", "1", "9", ".", ")",
+                                         "[", "]", "x", " ", "a"]) for _ in range(rng.randint(0, 9))))
+    names = ["Version history", "Save", "2627.h.12.syllabus", "commonplace.barfield.theory",
+             "lewis1943abolition", "Insert blank footnote", "essay", "messy"]
+    queries = ["ve", "hi", "vh", "ib", "syl", "ess", "1943", "abol", "barfield theory",
+               "xyz", "", "sylabus", "s", "e h"]
+    script = f"""
+import('{rules.as_uri()}').then(m => {{
+  const lines = {json.dumps(lines)}, names = {json.dumps(names)}, qs = {json.dumps(queries)};
+  const cont = lines.map(l => {{ const c = m.listContinuation(l);
+    return c === null ? null : c.exit ? [true, c.indent] : [false, c.prefix]; }});
+  const ranks = qs.map(q => names.map(n => m.rank(q, n)));
+  console.log(JSON.stringify({{cont, ranks}}));
+}});"""
+    out = json.loads(subprocess.run([node, "--input-type=module", "-e", script],
+                                    capture_output=True, text=True, check=True).stdout)
+    want = [None if c is None else list(c) for c in map(folio_core._list_continuation, lines)]
+    assert out["cont"] == want
+    assert out["ranks"] == [[folio_core._match_rank(q, n) for n in names] for q in queries]

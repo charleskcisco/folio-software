@@ -51,6 +51,31 @@ fn folio_path(app: tauri::AppHandle) -> String {
 ///
 /// The terminal stays the default until the desktop interface can do
 /// everything it can; FOLIO_UI=gui opens the new one meanwhile.
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+use std::sync::atomic::Ordering;
+
+/// Ask the desktop interface to save, then quit: it calls app_exit once
+/// saved. If it never answers -- the service died, say -- quit anyway
+/// after three seconds. A second request while one is pending is ignored.
+fn save_then_quit(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    if QUITTING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = app.emit("folio://save-and-quit", ());
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        handle.exit(0);
+    });
+}
+
+/// The desktop interface has saved; quit for real.
+#[tauri::command]
+fn app_exit(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 #[tauri::command(async)]
 fn ui_mode() -> String {
     match std::env::var("FOLIO_UI").as_deref() {
@@ -138,8 +163,16 @@ pub fn run() {
     // that it has no chrome.
     #[cfg(target_os = "macos")]
     {
-        use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
+        use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
         builder = builder.menu(|h| {
+            // The standard Quit ends the app at once: tao only hears
+            // applicationWillTerminate, too late to save. The desktop
+            // interface gets its own Quit, which saves first; the
+            // terminal keeps the standard one.
+            let standard_quit = PredefinedMenuItem::quit(h, None)?;
+            let saving_quit = MenuItem::with_id(h, "folio-quit", "Quit Folio", true, Some("CmdOrCtrl+Q"))?;
+            let quit: &dyn IsMenuItem<_> =
+                if ui_mode() == "gui" { &saving_quit } else { &standard_quit };
             let app = Submenu::with_items(
                 h,
                 "Folio",
@@ -150,7 +183,7 @@ pub fn run() {
                     &PredefinedMenuItem::hide(h, None)?,
                     &PredefinedMenuItem::hide_others(h, None)?,
                     &PredefinedMenuItem::separator(h)?,
-                    &PredefinedMenuItem::quit(h, None)?,
+                    quit,
                 ],
             )?;
             let edit = Submenu::with_items(
@@ -165,6 +198,11 @@ pub fn run() {
                 ],
             )?;
             Menu::with_items(h, &[&app, &edit])
+        });
+        builder = builder.on_menu_event(|app, event| {
+            if event.id() == "folio-quit" {
+                save_then_quit(app);
+            }
         });
     }
 
@@ -234,9 +272,24 @@ pub fn run() {
             pty::pty_resize,
             ui_mode,
             service_log_path,
+            app_exit,
             service::service_start,
             service::service_send,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // The desktop interface keeps the note's text in the window, so
+            // any other way of exiting (the last window closing, say) also
+            // asks it to save first; app_exit's own request, which carries
+            // a code, goes through. ⌘Q comes via the menu's Quit Folio.
+            // The terminal interface's text lives in folio.py, which saves
+            // for itself.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+                if ui_mode() == "gui" && !QUITTING.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                    save_then_quit(app);
+                }
+            }
+        });
 }
