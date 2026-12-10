@@ -128,19 +128,26 @@ class Service:
         text = await asyncio.to_thread(self.storage.read_entry, e)
         # The note as found, as the terminal app records on opening.
         await asyncio.to_thread(self.storage.snapshot, e, text)
-        return {"text": text, "mtime_ns": e.path.stat().st_mtime_ns}
+        return {"text": text, "mtime_ns": self._mtime(e)}
+
+    @staticmethod
+    def _mtime(e: core.Entry) -> str:
+        # A string: nanosecond timestamps are past the 2**53 a JavaScript
+        # number holds exactly, so a number came back rounded, never
+        # matched, and every save looked like a change on disk.
+        return str(e.path.stat().st_mtime_ns)
 
     async def notes_save(self, path, text, base_mtime_ns=None, force=False):
         """Save, refusing -- unless force -- when the note changed on disk
         since base_mtime_ns, so a synced edit is never silently overwritten."""
         e = self._entry(path)
         if base_mtime_ns is not None and not force:
-            now = e.path.stat().st_mtime_ns
-            if now != base_mtime_ns:
+            now = self._mtime(e)
+            if now != str(base_mtime_ns):
                 raise ServiceError(CHANGED_ON_DISK, "The note changed on disk.",
                                    {"mtime_ns": now})
         await asyncio.to_thread(self.storage.save_entry, e, text)
-        return {"mtime_ns": e.path.stat().st_mtime_ns}
+        return {"mtime_ns": self._mtime(e)}
 
     async def notes_close(self, path, text):
         """Leaving a note: record its last text in the history."""
@@ -205,7 +212,8 @@ class Service:
             body = f.read_text(encoding="utf-8")
             out.append({"version": str(f), "when": when.isoformat(),
                         "label": core._friendly_time(when),
-                        "words": len(body.split()),
+                        # As the status bar counts: without the frontmatter.
+                        "words": core._word_count(body),
                         "same_as_text": text is not None and body == text})
         return out
 

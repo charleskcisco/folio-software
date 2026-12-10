@@ -2308,7 +2308,9 @@ def test_service():
             assert got["text"] == text and got["mtime_ns"] == saved["mtime_ns"]
             assert [n["name"] for n in svc.ok("notes.list", query="ess")] == ["essay", "messy"]
             # A note that changed underneath is not overwritten unasked.
-            os.utime(note["path"], ns=(saved["mtime_ns"] + 10**9, saved["mtime_ns"] + 10**9))
+            assert isinstance(saved["mtime_ns"], str)     # exact in JavaScript too
+            later = int(saved["mtime_ns"]) + 10**9
+            os.utime(note["path"], ns=(later, later))
             stale = svc.call("notes.save", path=note["path"], text="mine", base_mtime_ns=saved["mtime_ns"])
             assert stale["error"]["code"] == -32001, stale
             svc.ok("notes.save", path=note["path"], text=text, base_mtime_ns=saved["mtime_ns"], force=True)

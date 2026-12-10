@@ -1,4 +1,5 @@
 mod pty;
+mod service;
 
 use pty::PtySession;
 
@@ -43,6 +44,30 @@ fn folio_binary(app: &tauri::AppHandle) -> String {
 #[tauri::command(async)]
 fn folio_path(app: tauri::AppHandle) -> String {
     folio_binary(&app)
+}
+
+/// Which interface to open: "gui", the desktop interface over
+/// `folio --serve`, or "terminal", Folio's own terminal interface in a pty.
+///
+/// The terminal stays the default until the desktop interface can do
+/// everything it can; FOLIO_UI=gui opens the new one meanwhile.
+#[tauri::command(async)]
+fn ui_mode() -> String {
+    match std::env::var("FOLIO_UI").as_deref() {
+        Ok("gui") => "gui".into(),
+        _ => "terminal".into(),
+    }
+}
+
+/// Where the service's stderr is logged: beside Folio's own folio.log, in
+/// the folder its config lives in (~/.config/folio, or %APPDATA%\folio).
+#[tauri::command(async)]
+fn service_log_path() -> Option<String> {
+    #[cfg(windows)]
+    let base = dirs_next::config_dir();
+    #[cfg(not(windows))]
+    let base = dirs_next::home_dir().map(|h| h.join(".config"));
+    base.map(|b| b.join("folio").join("service.log").to_string_lossy().into_owned())
 }
 
 /// Paint the window -- and with a transparent title bar, the title bar --
@@ -200,12 +225,17 @@ pub fn run() {
             Ok(())
         })
         .manage(PtySession::default())
+        .manage(service::ServiceSession::default())
         .invoke_handler(tauri::generate_handler![
             folio_path,
             set_window_background,
             pty::pty_start,
             pty::pty_write,
             pty::pty_resize,
+            ui_mode,
+            service_log_path,
+            service::service_start,
+            service::service_send,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

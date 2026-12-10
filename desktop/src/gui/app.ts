@@ -1,0 +1,1033 @@
+// Folio's desktop interface: the terminal app's counterpart in the language
+// of a desktop app. Everything that reads or writes notes, history or
+// exports is done by Folio's core through `folio --serve` (service.ts), so
+// this and the deck behave identically; this file only draws and asks.
+import { invoke } from "@tauri-apps/api/core";
+import { Service, ServiceError, CHANGED_ON_DISK } from "./service";
+import "./gui.css";
+
+type Note = { path: string; name: string; modified: number; pinned: boolean };
+type Fields = Record<string, string>;
+
+const isMac = navigator.platform.toUpperCase().includes("MAC");
+const MOD = isMac ? "⌘" : "Ctrl+";
+const svc = new Service();
+
+// ── State ────────────────────────────────────────────────────────────────
+
+const S = {
+  notes: [] as Note[],
+  query: "",
+  view: "empty" as "empty" | "editor" | "exports",
+  panel: "" as "" | "outline" | "history" | "spell",
+  detailsOpen: false,
+  detailsMode: "form" as "form" | "yaml",
+  autosaveSecs: 30,
+  frontmatterProps: [] as string[],
+  dark: true,
+};
+
+type Doc = {
+  path: string;
+  name: string;
+  fm: string;          // the frontmatter block exactly as in the file, or ""
+  mtime: string;       // st_mtime_ns as last read or written, as a string
+  saved: string;       // the text as last read or written
+  conflict: boolean;   // changed on disk since; autosave paused
+  saving: boolean;
+};
+let doc: Doc | null = null;
+
+// The frontmatter block, as folio_core.parse_yaml_frontmatter finds it.
+const FM = /^---\n[\s\S]*?\n---\n?/;
+
+function split(text: string): { fm: string; body: string } {
+  const m = FM.exec(text);
+  return m ? { fm: m[0], body: text.slice(m[0].length) } : { fm: "", body: text };
+}
+
+// ── DOM helpers ──────────────────────────────────────────────────────────
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K, props: Record<string, any> = {}, ...children: (Node | string | null | undefined | false)[]
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k in node && typeof v !== "string") (node as any)[k] = v;
+    else node.setAttribute(k, String(v));
+  }
+  for (const c of children) if (c) node.append(c);
+  return node;
+}
+
+const ICON = {
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  chevron: '<path d="M9 6l6 6-6 6"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  check: '<path d="M5 12l5 5L20 7"/>',
+  list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+};
+function icon(name: keyof typeof ICON, size = 16): SVGElement {
+  const wrap = document.createElement("span");
+  wrap.innerHTML = `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`;
+  return wrap.firstChild as SVGElement;
+}
+
+// ── Toasts ───────────────────────────────────────────────────────────────
+
+let toastTimer = 0;
+function toast(message: string, ms = 3500) {
+  const t = document.getElementById("toast")!;
+  t.textContent = message;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (t.hidden = true), ms);
+}
+function fail(e: unknown) {
+  toast(e instanceof Error ? e.message : String(e), 6000);
+}
+
+// ── Ranking: folio_core._match_rank, for the palette's own filtering ────
+
+function rank(query: string, name: string): number | null {
+  const q = query.trim().toLowerCase();
+  const n = name.toLowerCase();
+  if (!q || n.startsWith(q)) return 0;
+  const parts = q.split(/\s+/);
+  if (parts.length > 1) {
+    const rs = parts.map((p) => rank(p, name));
+    return rs.every((r) => r !== null && r <= 2) ? Math.max(1, ...(rs as number[])) : null;
+  }
+  if (n.includes(q)) {
+    for (const m of n.matchAll(/[a-z]+|[0-9]+/g)) if (n.startsWith(q, m.index!)) return 1;
+    return 2;
+  }
+  const initials = (n.match(/[a-z]+|[0-9]+/g) || []).map((w) => w[0]).join("");
+  return q.length > 1 && initials.startsWith(q) ? 3 : null;
+}
+
+// ── Dates, as a desktop app shows them ──────────────────────────────────
+
+function shortDate(epochSecs: number): string {
+  const d = new Date(epochSecs * 1000);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString())
+    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const opts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+  if (d.getFullYear() !== now.getFullYear()) opts.year = "numeric";
+  return d.toLocaleDateString([], opts);
+}
+
+// ── Layout ───────────────────────────────────────────────────────────────
+
+let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: HTMLElement,
+  $editorWrap: HTMLElement, $editor: HTMLTextAreaElement, $details: HTMLElement,
+  $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement, $exportsView: HTMLElement,
+  $findBar: HTMLElement;
+
+function buildLayout() {
+  document.body.innerHTML = "";
+  document.body.className = "gui";
+  $search = el("input", {
+    type: "search", placeholder: "Search notes", "aria-label": "Search notes",
+    onInput: () => { S.query = $search.value; refreshList(); },
+    onKeydown: (e: KeyboardEvent) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); ($list.querySelector("button.row") as HTMLElement)?.focus(); }
+      if (e.key === "Enter") { e.preventDefault(); ($list.querySelector("button.row") as HTMLElement)?.click(); }
+    },
+  });
+  $list = el("nav", { class: "list", "aria-label": "Notes",
+    onKeydown: (e: KeyboardEvent) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      const rows = [...$list.querySelectorAll<HTMLElement>("button.row")];
+      const i = rows.indexOf(document.activeElement as HTMLElement);
+      const next = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
+      if (next) { e.preventDefault(); next.focus(); }
+    } });
+  const sidebar = el("aside", { class: "sidebar" },
+    el("div", { class: "drag", "data-tauri-drag-region": "" }),
+    el("div", { class: "brand", "data-tauri-drag-region": "" },
+      el("span", { class: "wordmark", text: "Folio", "data-tauri-drag-region": "" }),
+      el("button", { class: "icon-btn", "aria-label": "New note", title: `New note (${MOD}N)`, onClick: newNote }, icon("plus"))),
+    el("label", { class: "search" }, icon("search", 15), $search),
+    $list,
+    el("div", { class: "foot" },
+      el("button", { class: "foot-btn", onClick: showExports }, icon("file"), "Exports"),
+      el("button", { class: "foot-btn", onClick: showTrash }, icon("trash"), "Trash")),
+  );
+  $crumb = el("div", { class: "crumb", "data-tauri-drag-region": "" });
+  const toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
+    $crumb,
+    el("button", { class: "btn quiet", onClick: openPalette }, icon("search", 14), "Commands",
+      el("kbd", { text: `${MOD}P` })));
+  $banner = el("div", { class: "banner", hidden: true });
+  $findBar = el("div", { class: "findbar", hidden: true });
+  $details = el("section", { class: "details" });
+  $editor = el("textarea", {
+    class: "editor", "aria-label": "Note", spellcheck: "false", autocorrect: "off",
+    autocapitalize: "off", writingsuggestions: "false",
+    onInput: onEdit, onKeydown: onEditorKey,
+  });
+  $editorWrap = el("div", { class: "doc" }, el("div", { class: "page" }, $details, $editor));
+  $panel = el("aside", { class: "panel", hidden: true });
+  $exportsView = el("div", { class: "exports", hidden: true });
+  const empty = el("div", { class: "empty" },
+    el("p", { text: "Choose a note, or make a new one." }),
+    el("button", { class: "btn", onClick: newNote, text: `New note` }));
+  $status = el("footer", { class: "status" });
+  $main = el("main", { class: "main" }, toolbar, $banner, $findBar,
+    el("div", { class: "body-row" }, $editorWrap, $exportsView, empty, $panel), $status);
+  document.body.append(sidebar, $main,
+    el("div", { id: "overlay", hidden: true }),
+    el("div", { id: "toast", role: "status", hidden: true }));
+}
+
+function setView(view: typeof S.view) {
+  S.view = view;
+  $editorWrap.hidden = view !== "editor";
+  $exportsView.hidden = view !== "exports";
+  ($main.querySelector(".empty") as HTMLElement).hidden = view !== "empty";
+  $panel.hidden = view !== "editor" || !S.panel;
+  renderStatus();
+  renderCrumb();
+}
+
+// ── Theme ────────────────────────────────────────────────────────────────
+
+function applyTheme(scheme: string | null) {
+  S.dark = scheme !== "light";
+  document.documentElement.dataset.theme = S.dark ? "dark" : "light";
+  const bg = getComputedStyle(document.documentElement).getPropertyValue("--side").trim();
+  invoke("set_window_background", { color: bg }).catch(() => {});
+}
+
+// ── Notes list ───────────────────────────────────────────────────────────
+
+async function refreshList() {
+  const query = S.query;
+  const notes = await svc.call<Note[]>("notes.list", { query });
+  if (query !== S.query) return;          // a newer search has started
+  S.notes = notes;
+  renderList();
+}
+
+function renderList() {
+  $list.innerHTML = "";
+  const searching = S.query.trim() !== "";
+  const pinned = searching ? [] : S.notes.filter((n) => n.pinned);
+  const rest = searching ? S.notes : S.notes.filter((n) => !n.pinned);
+  const row = (n: Note) => el("button", {
+    class: "row" + (doc?.path === n.path && S.view === "editor" ? " on" : ""),
+    title: n.name, onClick: () => openNote(n.path),
+  }, el("span", { class: "name", text: n.name }), el("span", { class: "date", text: shortDate(n.modified) }));
+  if (pinned.length) {
+    $list.append(el("div", { class: "heading", text: "Pinned" }), ...pinned.map(row));
+  }
+  $list.append(el("div", { class: "heading", text: searching ? "Results" : "Notes" }));
+  if (rest.length) $list.append(...rest.map(row));
+  else $list.append(el("div", { class: "none", text: searching ? `No notes match “${S.query}”.` : "No notes yet." }));
+}
+
+// ── Opening, editing, saving ─────────────────────────────────────────────
+
+function currentText(): string {
+  return doc ? doc.fm + $editor.value : "";
+}
+
+async function openNote(path: string) {
+  if (doc && doc.path === path && S.view === "editor") return;
+  if (!(await leaveNote())) return;
+  try {
+    const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path });
+    const n = S.notes.find((x) => x.path === path);
+    const { fm, body } = split(r.text);
+    doc = { path, name: n?.name ?? path.split(/[\\/]/).pop()!.replace(/\.md$/, ""), fm,
+            mtime: r.mtime_ns, saved: r.text, conflict: false, saving: false };
+    $editor.value = body;
+    setView("editor");
+    renderDetails();
+    renderBanner();
+    renderList();
+    sizeEditor();
+    $editor.setSelectionRange(0, 0);
+    $editor.focus();
+    if (S.panel) renderPanel();
+    updateCounts();
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/** Save and close the open note; false if it could not be left safely. */
+async function leaveNote(): Promise<boolean> {
+  if (!doc) return true;
+  const text = currentText();
+  if (doc.conflict) {
+    // As the terminal does: never overwrite a synced edit, never drop ours.
+    if (text !== doc.saved) {
+      const r = await svc.call<{ name: string }>("notes.conflict_copy", { path: doc.path, text });
+      toast(`Sync conflict — your version was saved as “${r.name}”.`, 6000);
+    }
+  } else if (text !== doc.saved && !(await save())) {
+    return false;
+  }
+  await svc.call("notes.close", { path: doc.path, text }).catch(() => {});
+  doc = null;
+  return true;
+}
+
+async function save(force = false): Promise<boolean> {
+  if (!doc || doc.saving) return false;
+  const text = currentText();
+  if (text === doc.saved && !force) return true;
+  doc.saving = true;
+  renderStatus();
+  const path = doc.path;
+  try {
+    const r = await svc.call<{ mtime_ns: string }>("notes.save",
+      { path, text, base_mtime_ns: doc.mtime, force });
+    if (doc && doc.path === path) {
+      doc.mtime = r.mtime_ns;
+      doc.saved = text;
+      doc.conflict = false;
+    }
+    refreshList();
+    return true;
+  } catch (e) {
+    if (e instanceof ServiceError && e.code === CHANGED_ON_DISK && doc && doc.path === path) {
+      doc.conflict = true;
+      renderBanner();
+    } else fail(e);
+    return false;
+  } finally {
+    if (doc && doc.path === path) doc.saving = false;
+    renderStatus();
+  }
+}
+
+function renderBanner() {
+  $banner.innerHTML = "";
+  $banner.hidden = !doc?.conflict;
+  if (!doc?.conflict) return;
+  $banner.append(
+    el("span", { text: "This note changed on disk, probably synced from another device. Autosave is paused." }),
+    el("button", { class: "btn quiet small", text: "Keep mine", onClick: () => save(true).then(renderBanner) }),
+    el("button", { class: "btn quiet small", text: "Save mine as a copy", onClick: async () => {
+      if (!doc) return;
+      const r = await svc.call<{ name: string }>("notes.conflict_copy", { path: doc.path, text: currentText() });
+      toast(`Saved yours as “${r.name}”.`);
+      await reloadFromDisk();
+    } }),
+    el("button", { class: "btn quiet small", text: "Use the version on disk", onClick: reloadFromDisk }));
+}
+
+async function reloadFromDisk() {
+  if (!doc) return;
+  const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path: doc.path });
+  const { fm, body } = split(r.text);
+  Object.assign(doc, { fm, mtime: r.mtime_ns, saved: r.text, conflict: false });
+  $editor.value = body;
+  renderDetails(); renderBanner(); sizeEditor(); updateCounts(); refreshList();
+}
+
+let countTimer = 0;
+function onEdit() {
+  sizeEditor();
+  renderStatus();
+  clearTimeout(countTimer);
+  countTimer = window.setTimeout(updateCounts, 400);
+}
+
+function sizeEditor() {
+  $editor.style.height = "auto";
+  $editor.style.height = `${$editor.scrollHeight}px`;
+}
+
+let words = 0;
+async function updateCounts() {
+  if (!doc) return;
+  try {
+    words = (await svc.call<{ words: number }>("counts", { text: $editor.value })).words;
+    renderStatus();
+  } catch { /* the count is cosmetic */ }
+}
+
+/** Replace the editor's text with new_text, keeping undo: only the changed
+ *  span is rewritten, through the editing command the browser records. */
+function applyEdit(newText: string, cursor: number) {
+  const old = $editor.value;
+  let a = 0;
+  while (a < old.length && a < newText.length && old[a] === newText[a]) a++;
+  let b = 0;
+  while (b < old.length - a && b < newText.length - a &&
+         old[old.length - 1 - b] === newText[newText.length - 1 - b]) b++;
+  $editor.focus();
+  $editor.setSelectionRange(a, old.length - b);
+  document.execCommand("insertText", false, newText.slice(a, newText.length - b));
+  $editor.setSelectionRange(cursor, cursor);
+  onEdit();
+}
+
+async function editCommand(method: string) {
+  const sel = $editor.selectionStart !== $editor.selectionEnd
+    ? [$editor.selectionStart, $editor.selectionEnd] : null;
+  const r = await svc.call<{ text: string; cursor: number }>(method,
+    { text: $editor.value, cursor: $editor.selectionEnd, ...(method !== "edit.footnote" ? { selection: sel } : {}) });
+  applyEdit(r.text, r.cursor);
+}
+
+function onEditorKey(e: KeyboardEvent) {
+  const mod = isMac ? e.metaKey : e.ctrlKey;
+  if (!mod || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === "b" && !e.shiftKey) { e.preventDefault(); editCommand("edit.bold").catch(fail); }
+  else if (k === "i" && !e.shiftKey) { e.preventDefault(); editCommand("edit.italic").catch(fail); }
+}
+
+// ── Document details: frontmatter as a form, or as YAML ─────────────────
+
+let detailsFields: Fields = {};
+let detailsExtra: string[] = [];
+
+async function renderDetails() {
+  if (!doc) return;
+  const r = await svc.call<{ fields: Fields; extra: string[] }>("frontmatter.get", { text: currentText() });
+  detailsFields = r.fields;
+  detailsExtra = r.extra;
+  drawDetails();
+}
+
+function summary(): string {
+  const style = { chicago: "Chicago", mla: "MLA" }[detailsFields.style] ?? "No style";
+  const spacing = detailsFields.spacing === "single" ? "single-spaced" : "double-spaced";
+  return doc?.fm ? `${style}, ${spacing}` : "None yet";
+}
+
+function drawDetails() {
+  $details.innerHTML = "";
+  const head = el("div", { class: "details-head" },
+    el("button", { class: "disclose", "aria-expanded": String(S.detailsOpen),
+      onClick: () => { S.detailsOpen = !S.detailsOpen; drawDetails(); } },
+      icon("chevron", 14), "Document details", el("span", { class: "muted", text: summary() })));
+  if (S.detailsOpen) {
+    const seg = el("div", { class: "seg small", role: "group", "aria-label": "Edit as" });
+    for (const [mode, label] of [["form", "Form"], ["yaml", "YAML"]] as const) {
+      seg.append(el("button", { text: label, "aria-pressed": String(S.detailsMode === mode),
+        onClick: () => { S.detailsMode = mode; drawDetails(); } }));
+    }
+    head.append(seg);
+  }
+  $details.append(head);
+  if (!S.detailsOpen) return;
+  if (S.detailsMode === "yaml") {
+    const ta = el("textarea", { class: "yaml", spellcheck: "false", "aria-label": "Frontmatter",
+      rows: Math.max(6, doc!.fm.split("\n").length + 1),
+      onInput: () => {
+        let v = ta.value;
+        if (v && !v.endsWith("\n")) v += "\n";
+        doc!.fm = v;
+        onEdit();
+      },
+      onChange: () => renderDetails() });
+    ta.value = doc!.fm || "---\n---\n";
+    $details.append(el("div", { class: "details-body" }, ta,
+      el("p", { class: "muted small", text: "Saved at the top of the note, exactly as the deck shows it." })));
+    return;
+  }
+  const grid = el("div", { class: "details-body grid" });
+  const labels: Record<string, string> = { title: "Title", subtitle: "Subtitle", author: "Author",
+    course: "Course", instructor: "Instructor", date: "Date" };
+  for (const key of ["title", "subtitle", "author", "course", "instructor", "date"]) {
+    const input = el("input", { value: detailsFields[key] ?? "",
+      onInput: () => setField(key, input.value) });
+    grid.append(el("label", { class: "field" }, labels[key], input));
+  }
+  const segField = (label: string, key: string, options: [string, string][]) => {
+    const seg = el("div", { class: "seg", role: "group", "aria-label": label });
+    for (const [value, text] of options) {
+      seg.append(el("button", { text, "aria-pressed": String((detailsFields[key] || "") === value),
+        onClick: () => { setField(key, value, true); } }));
+    }
+    return el("div", { class: "field" }, label, seg);
+  };
+  grid.append(segField("Style", "style", [["chicago", "Chicago"], ["mla", "MLA"], ["", "None"]]),
+              segField("Spacing", "spacing", [["single", "Single"], ["double", "Double"]]));
+  if (detailsExtra.length) {
+    grid.append(el("div", { class: "extra" }, icon("list", 14),
+      el("span", { text: `${detailsExtra.length} more field${detailsExtra.length === 1 ? "" : "s"} in this note’s frontmatter: ${detailsExtra.join(", ")}` }),
+      el("button", { class: "link", text: "Show in YAML", onClick: () => { S.detailsMode = "yaml"; drawDetails(); } })));
+  }
+  $details.append(grid);
+}
+
+let fieldTimer = 0;
+const fieldQueue: Fields = {};
+function setField(key: string, value: string, redraw = false) {
+  detailsFields[key] = value;
+  fieldQueue[key] = value;
+  clearTimeout(fieldTimer);
+  fieldTimer = window.setTimeout(async () => {
+    const updates = { ...fieldQueue };
+    for (const k of Object.keys(fieldQueue)) delete fieldQueue[k];
+    if (!doc) return;
+    const r = await svc.call<{ text: string }>("frontmatter.set", { text: currentText(), fields: updates });
+    doc.fm = split(r.text).fm;
+    onEdit();
+    if (redraw) drawDetails(); else document.querySelector(".details-head .muted")!.textContent = summary();
+  }, redraw ? 0 : 250);
+  if (redraw) drawDetails();
+}
+
+// ── Status and crumb ─────────────────────────────────────────────────────
+
+function renderStatus() {
+  $status.innerHTML = "";
+  if (S.view === "exports") { $status.append(el("span", { text: "Exported files" })); return; }
+  if (!doc) return;
+  const state = doc.conflict ? "Changed on disk" : doc.saving ? "Saving…"
+    : currentText() === doc.saved ? "Saved" : "Edited";
+  $status.append(el("span", { text: `${words.toLocaleString()} words` }), el("span", { text: state }));
+}
+
+function renderCrumb() {
+  $crumb.textContent = S.view === "exports" ? "Exports" : doc ? `${doc.name}.md` : "";
+}
+
+// ── Side panels: outline, history, spelling ──────────────────────────────
+
+function togglePanel(name: typeof S.panel) {
+  S.panel = S.panel === name ? "" : name;
+  if (S.view !== "editor") return;
+  $panel.hidden = !S.panel;
+  if (S.panel) renderPanel();
+}
+
+function panelHead(title: string, extra?: Node) {
+  return el("div", { class: "panel-head" }, el("span", { class: "panel-title", text: title }), extra ?? null,
+    el("button", { class: "icon-btn plain", "aria-label": `Close ${title.toLowerCase()}`,
+      onClick: () => togglePanel(S.panel) }, icon("close", 14)));
+}
+
+async function renderPanel() {
+  if (!doc) return;
+  $panel.innerHTML = "";
+  if (S.panel === "outline") {
+    const heads = await svc.call<{ line: number; level: number; title: string }[]>("outline", { text: $editor.value });
+    $panel.append(panelHead("Outline"));
+    if (!heads.length) $panel.append(el("p", { class: "muted", text: "No headings yet." }));
+    for (const h of heads) {
+      $panel.append(el("button", { class: "outline-row", style: `padding-left: ${8 + (h.level - 1) * 14}px`,
+        text: h.title, onClick: () => goToLine(h.line) }));
+    }
+  } else if (S.panel === "history") {
+    await renderHistory();
+  } else if (S.panel === "spell") {
+    await renderSpelling();
+  }
+}
+
+function goToLine(line: number) {
+  const lines = $editor.value.split("\n");
+  const pos = lines.slice(0, line).reduce((n, l) => n + l.length + 1, 0);
+  $editor.focus();
+  $editor.setSelectionRange(pos, pos);
+  // Bring the line into view: the page scrolls, not the textarea.
+  const lineHeight = parseFloat(getComputedStyle($editor).lineHeight) || 28;
+  const top = $editor.offsetTop + line * lineHeight;
+  $editorWrap.scrollTo({ top: Math.max(0, top - 80), behavior: "smooth" });
+}
+
+type Version = { version: string; when: string; label: string; words: number; same_as_text: boolean };
+let historySel = 0;
+
+async function renderHistory() {
+  if (!doc) return;
+  const text = currentText();
+  const versions = await svc.call<Version[]>("history.list", { path: doc.path, text });
+  $panel.innerHTML = "";
+  $panel.append(panelHead("Version history", el("span", { class: "muted small", text: "Kept on this computer" })));
+  const nowWords = words;   // the status bar's count, from the core
+  const rows = [{ label: "Now, in the editor", words: nowWords, version: "", same_as_text: true } as Version, ...versions];
+  historySel = Math.min(historySel, rows.length - 1);
+  const list = el("div", { class: "versions" });
+  rows.forEach((v, i) => {
+    const delta = v.words - nowWords;
+    const right = i === 0 ? `${nowWords.toLocaleString()} words`
+      : v.same_as_text ? "same as now"
+      : `${v.words.toLocaleString()} words (${delta >= 0 ? "+" : "−"}${Math.abs(delta).toLocaleString()})`;
+    list.append(el("button", { class: "version" + (i === historySel ? " on" : ""), "aria-pressed": String(i === historySel),
+      onClick: () => { historySel = i; renderHistory(); } },
+      el("span", { text: v.label }), el("span", { class: "muted", text: right })));
+  });
+  $panel.append(list);
+  const preview = el("div", { class: "preview" });
+  $panel.append(preview);
+  if (historySel === 0) {
+    preview.append(el("p", { class: "muted", text: versions.length
+      ? "The text you have open. Choose an earlier version to see where it differs."
+      : "No earlier versions yet. One is kept when you open a note, when you leave it, and every few minutes while you write." }));
+    return;
+  }
+  const v = rows[historySel];
+  const old = (await svc.call<{ text: string }>("history.read", { version: v.version })).text;
+  if (old === text) {
+    preview.append(el("p", { class: "muted", text: "Identical to the text you have open." }));
+  } else {
+    const a = old.split("\n"), b = text.split("\n");
+    let first = 0;
+    while (first < Math.min(a.length, b.length) && a[first] === b[first]) first++;
+    preview.append(el("p", { class: "muted small", text: first ? "From the first difference:" : "From the top:" }),
+      el("div", { class: "serif", text: a.slice(Math.max(first - 1, 0), first + 7).join("\n") }));
+  }
+  $panel.append(el("div", { class: "row-btns" },
+    el("button", { class: "btn", text: "Restore", onClick: async () => {
+      const { fm, body } = split(old);
+      if (doc) doc.fm = fm;
+      applyEdit(body, 0);
+      renderDetails();
+      toast(`Restored the version from ${v.label}. ${MOD}Z to undo.`);
+      historySel = 0;
+      renderHistory();
+    } }),
+    el("button", { class: "btn quiet", text: "Restore as a copy", onClick: async () => {
+      if (!doc) return;
+      try {
+        const n = await svc.call<Note>("history.restore_copy", { path: doc.path, version: v.version });
+        toast(`Restored as “${n.name}”.`);
+        refreshList();
+      } catch (e) { fail(e); }
+    } })));
+}
+
+async function renderSpelling() {
+  if (!doc) return;
+  $panel.innerHTML = "";
+  $panel.append(panelHead("Spelling"));
+  let r: { misspelled: string[]; suggestions: Record<string, string[]> };
+  try {
+    r = await svc.call("spell.check", { text: $editor.value });
+  } catch (e) {
+    $panel.append(el("p", { class: "muted", text: e instanceof Error ? e.message : String(e) }));
+    return;
+  }
+  if (!r.misspelled.length) {
+    $panel.append(el("p", { class: "muted", text: "No misspellings found." }));
+    return;
+  }
+  for (const word of r.misspelled) {
+    const sugg = r.suggestions[word.toLowerCase()] ?? [];
+    const box = el("div", { class: "spell" },
+      el("div", { class: "spell-word", text: word }),
+      el("div", { class: "spell-sugg" },
+        ...sugg.slice(0, 5).map((s) => el("button", { class: "chip", text: s, onClick: () => {
+          const re = new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g");
+          applyEdit($editor.value.replace(re, s), $editor.selectionEnd);
+          renderSpelling();
+        } })),
+        el("button", { class: "link", text: "Add to dictionary", onClick: async () => {
+          await svc.call("spell.add", { word }).catch(fail);
+          renderSpelling();
+        } })));
+    $panel.append(box);
+  }
+}
+
+// ── Find and replace ─────────────────────────────────────────────────────
+
+function openFind() {
+  if (S.view !== "editor") return;
+  $findBar.innerHTML = "";
+  $findBar.hidden = false;
+  let matches: number[] = [];
+  let at = -1;
+  const status = el("span", { class: "muted small" });
+  const q = el("input", { type: "search", placeholder: "Find", "aria-label": "Find" });
+  const rep = el("input", { type: "text", placeholder: "Replace with", "aria-label": "Replace with" });
+  const show = () => {
+    status.textContent = !q.value ? "" : matches.length ? `${at + 1} of ${matches.length}` : "No matches";
+    if (at >= 0) {
+      $editor.focus();
+      $editor.setSelectionRange(matches[at], matches[at] + q.value.length);
+      q.focus();
+    }
+  };
+  const search = async () => {
+    matches = q.value ? await svc.call<number[]>("find", { text: $editor.value, query: q.value }) : [];
+    at = matches.length ? Math.max(0, matches.findIndex((m) => m >= $editor.selectionStart)) : -1;
+    show();
+  };
+  const step = (d: number) => { if (matches.length) { at = (at + d + matches.length) % matches.length; show(); } };
+  q.addEventListener("input", search);
+  q.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); step(e.shiftKey ? -1 : 1); } });
+  $findBar.append(q, status,
+    el("button", { class: "btn quiet small", text: "Next", onClick: () => step(1) }), rep,
+    el("button", { class: "btn quiet small", text: "Replace all", onClick: async () => {
+      if (!q.value) return;
+      const r = await svc.call<{ text: string; count: number }>("replace.all",
+        { text: $editor.value, query: q.value, replacement: rep.value });
+      applyEdit(r.text, $editor.selectionEnd);
+      toast(`Replaced ${r.count} occurrence${r.count === 1 ? "" : "s"}.`);
+      search();
+    } }),
+    el("button", { class: "icon-btn plain", "aria-label": "Close find", onClick: closeFind }, icon("close", 14)));
+  q.focus();
+}
+function closeFind() { $findBar.hidden = true; $editor.focus(); }
+
+// ── Overlays: palette, dialogs ───────────────────────────────────────────
+
+function overlay(content: HTMLElement, opts: { top?: boolean } = {}): () => void {
+  const o = document.getElementById("overlay")!;
+  o.innerHTML = "";
+  o.className = opts.top ? "top" : "";
+  o.append(content);
+  o.hidden = false;
+  const close = () => { o.hidden = true; o.innerHTML = ""; if (S.view === "editor") $editor.focus(); };
+  o.onclick = (e) => { if (e.target === o) close(); };
+  o.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+  return close;
+}
+
+type Command = { label: string; hint?: string; run: () => void; when?: () => boolean };
+
+function commands(): Command[] {
+  const inNote = () => S.view === "editor" && !!doc;
+  return [
+    { label: "New note", hint: `${MOD}N`, run: newNote },
+    { label: "Export", hint: "PDF or Word", run: openExport, when: inNote },
+    { label: "Find and replace", hint: `${MOD}F`, run: openFind, when: inNote },
+    { label: "Insert citation", run: insertCitation, when: inNote },
+    { label: "Insert footnote", run: () => editCommand("edit.footnote").catch(fail), when: inNote },
+    { label: "Insert frontmatter", run: insertFrontmatter, when: inNote },
+    { label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); }, when: inNote },
+    { label: "Version history", run: () => { S.panel = ""; togglePanel("history"); }, when: inNote },
+    { label: "Outline", hint: `${MOD}O`, run: () => togglePanel("outline"), when: inNote },
+    { label: "Rename note", run: renameNote, when: inNote },
+    { label: "Duplicate note", run: duplicateNote, when: inNote },
+    { label: "Pin note", run: () => pinNote(true), when: () => inNote() && !isPinned() },
+    { label: "Unpin note", run: () => pinNote(false), when: () => inNote() && isPinned() },
+    { label: "Move note to trash", run: trashNote, when: inNote },
+    { label: `Show note in ${isMac ? "Finder" : "File Explorer"}`, run: () => doc && svc.call("files.reveal", { path: doc.path }), when: inNote },
+    { label: "Exports", hint: "Exported files", run: showExports },
+    { label: "Trash", run: showTrash },
+    { label: "Light theme", run: () => setScheme("light"), when: () => S.dark },
+    { label: "Dark theme", run: () => setScheme("dark"), when: () => !S.dark },
+  ];
+}
+
+function openPalette() {
+  const input = el("input", { type: "text", placeholder: "Type a command", "aria-label": "Search commands" });
+  const list = el("div", { class: "palette-list", role: "listbox" });
+  let sel = 0;
+  let shown: Command[] = [];
+  const draw = () => {
+    const all = commands().filter((c) => !c.when || c.when());
+    shown = all.map((c, i) => ({ c, i, r: rank(input.value, c.label) }))
+      .filter((x) => x.r !== null).sort((a, b) => a.r! - b.r! || a.i - b.i).map((x) => x.c);
+    sel = Math.min(sel, Math.max(0, shown.length - 1));
+    list.innerHTML = "";
+    shown.forEach((c, i) => list.append(el("button", { class: "palette-row" + (i === sel ? " on" : ""),
+      onClick: () => { close(); c.run(); } },
+      el("span", { text: c.label }), el("span", { class: "muted", text: c.hint ?? "" }))));
+    if (!shown.length) list.append(el("div", { class: "none", text: "No commands match." }));
+  };
+  input.addEventListener("input", () => { sel = 0; draw(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); sel = Math.min(sel + 1, shown.length - 1); draw(); }
+    if (e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(sel - 1, 0); draw(); }
+    if (e.key === "Enter" && shown[sel]) { e.preventDefault(); close(); shown[sel].run(); }
+  });
+  const close = overlay(el("div", { class: "palette", role: "dialog", "aria-label": "Commands" },
+    el("label", { class: "palette-input" }, icon("search", 16), input), list), { top: true });
+  draw();
+  input.focus();
+}
+
+function prompt(title: string, label: string, initial: string, okText: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const input = el("input", { value: initial, "aria-label": label });
+    const done = (v: string | null) => { close(); resolve(v); };
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); done(input.value.trim() || null); } });
+    const close = overlay(el("div", { class: "dialog", role: "dialog", "aria-label": title },
+      el("h2", { text: title }), el("label", { class: "field" }, label, input),
+      el("div", { class: "row-btns end" },
+        el("button", { class: "btn quiet", text: "Cancel", onClick: () => done(null) }),
+        el("button", { class: "btn", text: okText, onClick: () => done(input.value.trim() || null) }))));
+    input.focus();
+    input.select();
+  });
+}
+
+function confirmDialog(title: string, text: string, okText: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const done = (v: boolean) => { close(); resolve(v); };
+    const ok = el("button", { class: "btn danger", text: okText, onClick: () => done(true) });
+    const close = overlay(el("div", { class: "dialog", role: "dialog", "aria-label": title },
+      el("h2", { text: title }), el("p", { text }),
+      el("div", { class: "row-btns end" },
+        el("button", { class: "btn quiet", text: "Cancel", onClick: () => done(false) }), ok)));
+    ok.focus();
+  });
+}
+
+// ── Note commands ────────────────────────────────────────────────────────
+
+async function newNote() {
+  const name = await prompt("New note", "Name", "", "Create");
+  if (!name) return;
+  try {
+    const n = await svc.call<Note>("notes.create", { name });
+    await refreshList();
+    await openNote(n.path);
+  } catch (e) { fail(e); }
+}
+
+async function renameNote() {
+  if (!doc) return;
+  const name = await prompt("Rename note", "Name", doc.name, "Rename");
+  if (!name || name === doc.name) return;
+  if (!(await save())) return;
+  try {
+    const n = await svc.call<Note>("notes.rename", { path: doc.path, name });
+    doc.path = n.path; doc.name = n.name;
+    doc.mtime = (await svc.call<{ mtime_ns: string }>("notes.read", { path: n.path })).mtime_ns;
+    renderCrumb();
+    await refreshList();
+  } catch (e) { fail(e); }
+}
+
+async function duplicateNote() {
+  if (!doc) return;
+  await save();
+  try {
+    const r = await svc.call<{ name: string }>("notes.duplicate", { path: doc.path });
+    toast(`Copied to “${r.name}”.`);
+    refreshList();
+  } catch (e) { fail(e); }
+}
+
+function isPinned() { return !!doc && !!S.notes.find((n) => n.path === doc!.path)?.pinned; }
+
+async function pinNote(pinned: boolean) {
+  if (!doc) return;
+  await svc.call("notes.pin", { path: doc.path, pinned }).catch(fail);
+  refreshList();
+}
+
+async function trashNote() {
+  if (!doc) return;
+  const path = doc.path, name = doc.name;
+  await save();
+  await svc.call("notes.close", { path, text: currentText() }).catch(() => {});
+  try {
+    await svc.call("notes.trash", { path });
+    doc = null;
+    setView("empty");
+    toast(`Moved “${name}” to the trash.`);
+    refreshList();
+  } catch (e) { fail(e); }
+}
+
+async function insertFrontmatter() {
+  if (!doc) return;
+  const r = await svc.call<{ text: string | null; message: string }>("edit.insert_frontmatter", { text: currentText() });
+  if (r.text !== null) {
+    doc.fm = split(r.text).fm;
+    S.detailsOpen = true;
+    onEdit();
+    renderDetails();
+  }
+  toast(r.message);
+}
+
+async function insertCitation() {
+  const r = await svc.call<{ file: string | null; error: string | null; citekeys: string[] }>("bib.list");
+  if (!r.citekeys.length) {
+    toast(r.error === "no_file" || !r.file ? "No .bib file found in the vault." : `.bib error: ${r.error}`);
+    return;
+  }
+  const input = el("input", { type: "text", placeholder: "Search citations", "aria-label": "Search citations" });
+  const list = el("div", { class: "palette-list" });
+  let sel = 0, shown: string[] = [];
+  const pick = (key: string) => {
+    close();
+    const p = $editor.selectionEnd;
+    const ins = `[@${key}]`;
+    applyEdit($editor.value.slice(0, p) + ins + $editor.value.slice(p), p + ins.length);
+  };
+  const draw = () => {
+    shown = r.citekeys.map((k, i) => ({ k, i, s: rank(input.value, k) }))
+      .filter((x) => x.s !== null).sort((a, b) => a.s! - b.s! || a.i - b.i).map((x) => x.k).slice(0, 200);
+    sel = Math.min(sel, Math.max(0, shown.length - 1));
+    list.innerHTML = "";
+    shown.forEach((k, i) => list.append(el("button", { class: "palette-row" + (i === sel ? " on" : ""), text: k, onClick: () => pick(k) })));
+  };
+  input.addEventListener("input", () => { sel = 0; draw(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); sel = Math.min(sel + 1, shown.length - 1); draw(); }
+    if (e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(sel - 1, 0); draw(); }
+    if (e.key === "Enter" && shown[sel]) { e.preventDefault(); pick(shown[sel]); }
+  });
+  const close = overlay(el("div", { class: "palette", role: "dialog", "aria-label": "Insert citation" },
+    el("label", { class: "palette-input" }, icon("search", 16), input), list), { top: true });
+  draw();
+  input.focus();
+}
+
+// ── Export ───────────────────────────────────────────────────────────────
+
+function openExport() {
+  if (!doc) return;
+  let format: "pdf" | "docx" = "pdf";
+  const seg = el("div", { class: "seg", role: "group", "aria-label": "Format" });
+  const drawSeg = () => {
+    seg.innerHTML = "";
+    for (const [v, t] of [["pdf", "PDF"], ["docx", "Word"]] as const)
+      seg.append(el("button", { text: t, "aria-pressed": String(format === v), onClick: () => { format = v; drawSeg(); } }));
+  };
+  drawSeg();
+  const progress = el("p", { class: "muted small", text: `${summary()}.` });
+  const go = el("button", { class: "btn", text: "Export", onClick: async () => {
+    if (!doc) return;
+    go.disabled = true;
+    const off = svc.on("export.progress", (p) => { progress.textContent = p.message; });
+    try {
+      const r = await svc.call<{ path: string }>("export.run", { path: doc.path, text: currentText(), format });
+      close();
+      exported(r.path);
+    } catch (e) {
+      progress.textContent = e instanceof Error ? e.message : String(e);
+      go.disabled = false;
+    } finally { off(); }
+  } });
+  const close = overlay(el("div", { class: "dialog", role: "dialog", "aria-label": "Export" },
+    el("h2", { text: `Export “${doc.name}”` }), el("div", { class: "field" }, "Format", seg), progress,
+    el("div", { class: "row-btns end" }, el("button", { class: "btn quiet", text: "Cancel", onClick: () => close() }), go)));
+  go.focus();
+}
+
+function exported(path: string) {
+  const name = path.split(/[\\/]/).pop()!;
+  const open = el("button", { class: "btn", text: "Open", onClick: () => { close(); svc.call("files.open", { path }); } });
+  const close = overlay(el("div", { class: "dialog", role: "dialog", "aria-label": "Exported" },
+    el("h2", { class: "with-icon" }, icon("check", 20), `Exported ${name}`),
+    el("div", { class: "row-btns end" },
+      el("button", { class: "btn quiet", text: "Not now", onClick: () => close() }),
+      el("button", { class: "btn quiet", text: `Show in ${isMac ? "Finder" : "File Explorer"}`,
+        onClick: () => { close(); svc.call("files.reveal", { path }); } }), open)));
+  open.focus();
+}
+
+async function showExports() {
+  if (!(await leaveNote())) return;
+  setView("exports");
+  renderList();
+  const files = await svc.call<{ path: string; name: string; kind: string; modified: number }[]>("exports.list");
+  $exportsView.innerHTML = "";
+  $exportsView.append(el("h1", { text: "Exports" }));
+  if (!files.length) $exportsView.append(el("p", { class: "muted", text: "Nothing exported yet." }));
+  for (const f of files) {
+    $exportsView.append(el("div", { class: "export-row" },
+      el("span", { class: "badge", text: f.kind === "DOCX" ? "WORD" : f.kind }),
+      el("span", { class: "name", text: f.name }),
+      el("span", { class: "muted", text: shortDate(f.modified) }),
+      el("button", { class: "btn quiet small", text: "Open", onClick: () => svc.call("files.open", { path: f.path }) }),
+      el("button", { class: "btn quiet small", text: `Show in ${isMac ? "Finder" : "File Explorer"}`,
+        onClick: () => svc.call("files.reveal", { path: f.path }) })));
+  }
+}
+
+async function showTrash() {
+  const files = await svc.call<{ path: string; name: string; modified: number }[]>("trash.list");
+  const list = el("div", { class: "trash-list" });
+  const draw = (items: typeof files) => {
+    list.innerHTML = "";
+    if (!items.length) list.append(el("p", { class: "muted", text: "The trash is empty." }));
+    for (const f of items) {
+      list.append(el("div", { class: "trash-row" }, el("span", { class: "name", text: f.name }),
+        el("span", { class: "muted", text: shortDate(f.modified) }),
+        el("button", { class: "btn quiet small", text: "Restore", onClick: async () => {
+          await svc.call("trash.restore", { path: f.path }).catch(fail);
+          toast(`Restored “${f.name}”.`);
+          refreshList();
+          draw(await svc.call("trash.list"));
+        } })));
+    }
+  };
+  draw(files);
+  const close = overlay(el("div", { class: "dialog wide", role: "dialog", "aria-label": "Trash" },
+    el("h2", { text: "Trash" }), el("p", { class: "muted small", text: "Shared with Obsidian’s .trash folder." }), list,
+    el("div", { class: "row-btns end" },
+      el("button", { class: "btn quiet", text: "Empty trash", onClick: async () => {
+        close();
+        if (await confirmDialog("Empty the trash?", "The notes in it are deleted for good. This cannot be undone.", "Empty trash")) {
+          const r = await svc.call<{ deleted: number }>("trash.empty");
+          toast(`Deleted ${r.deleted} note${r.deleted === 1 ? "" : "s"}.`);
+        }
+      } }),
+      el("button", { class: "btn", text: "Done", onClick: () => close() }))));
+}
+
+async function setScheme(scheme: "light" | "dark") {
+  applyTheme(scheme);
+  await svc.call("config.set", { key: "color_scheme", value: scheme }).catch(fail);
+}
+
+// ── Keys ─────────────────────────────────────────────────────────────────
+
+function onKey(e: KeyboardEvent) {
+  const mod = isMac ? e.metaKey : e.ctrlKey;
+  if (!document.getElementById("overlay")!.hidden) return;
+  if (e.key === "Escape") {
+    if (!$findBar.hidden) { closeFind(); e.preventDefault(); return; }
+    if (S.panel) { togglePanel(S.panel); e.preventDefault(); return; }
+  }
+  if (!mod || e.altKey) return;
+  const k = e.key.toLowerCase();
+  // The app menu has no Undo item -- see lib.rs -- so the webview does it.
+  if (k === "z") { e.preventDefault(); document.execCommand(e.shiftKey ? "redo" : "undo"); return; }
+  if (k === "y" && !isMac) { e.preventDefault(); document.execCommand("redo"); return; }
+  const actions: Record<string, () => void> = {
+    p: openPalette, s: () => { save(doc?.conflict ?? false).then(renderBanner); },
+    n: newNote, o: () => togglePanel("outline"), f: openFind,
+  };
+  if (actions[k] && !e.shiftKey) { e.preventDefault(); actions[k](); }
+}
+
+// ── Start ────────────────────────────────────────────────────────────────
+
+export async function start() {
+  buildLayout();
+  setView("empty");
+  try {
+    await svc.start((code) => {
+      document.body.innerHTML = "";
+      document.body.append(el("div", { class: "fatal" },
+        el("h1", { text: "Folio stopped" }),
+        el("p", { text: `Its service exited (code ${code}). Your notes are saved as of the last autosave.` }),
+        el("button", { class: "btn", text: "Restart", onClick: () => location.reload() })));
+    });
+  } catch (e) {
+    document.body.textContent = `Could not start Folio's service: ${e}`;
+    return;
+  }
+  const [info, cfg] = await Promise.all([svc.call("app.info"), svc.call("config.get")]);
+  S.frontmatterProps = info.frontmatter;
+  S.autosaveSecs = typeof cfg.autosave_secs === "number" ? cfg.autosave_secs : 30;
+  applyTheme(cfg.color_scheme);
+  window.addEventListener("keydown", onKey);
+  await refreshList();
+  // Autosave on Folio's own interval (0 = off); the list follows the
+  // vault the way the terminal's watcher does.
+  if (S.autosaveSecs > 0) window.setInterval(() => { if (doc && !doc.conflict) save(); }, S.autosaveSecs * 1000);
+  window.setInterval(() => { if (document.hasFocus()) refreshList(); }, 30_000);
+  window.addEventListener("blur", () => { if (doc && !doc.conflict) save(); });
+  $search.focus();
+}
