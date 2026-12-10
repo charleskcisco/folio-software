@@ -544,6 +544,20 @@ class VaultStorage:
         new_path = _win_long(new_path)
         return Entry(path=new_path, name=str(rel), modified=new_path.stat().st_mtime)
 
+    def save_conflict_copy(self, entry: Entry, content: str) -> str:
+        """Park content in a sibling "<note> (conflict)" note and return its
+        name, leaving the note itself as it is on disk. For leaving the
+        editor when the note changed underneath it -- a Syncthing pull --
+        so neither version is lost."""
+        base = entry.path.stem
+        conflict_name = f"{base} (conflict)"
+        counter = 2
+        while (self.vault_dir / f"{conflict_name}.md").exists():
+            conflict_name = f"{base} (conflict {counter})"
+            counter += 1
+        (self.vault_dir / f"{conflict_name}.md").write_text(content, encoding="utf-8")
+        return conflict_name
+
     def delete_entry(self, entry: Entry) -> None:
         # Soft delete: move into the vault's .trash/ (the same folder
         # Obsidian uses for its vault trash), bumping the name on
@@ -2971,3 +2985,156 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
             shutil.rmtree(tmp_dir, ignore_errors=True)
         except OSError:
             pass
+
+
+# ── Editing behaviour ─────────────────────────────────────────────────────
+#
+# What the editor's own commands do to the text, as pure functions of the
+# text and the cursor, so the deck's editor and a desktop one behave
+# identically. Each returns (new_text, new_cursor); the caller applies it.
+# selection is (start, end) with start <= end, or None.
+
+def word_at(text: str, pos: int):
+    """(start, end) of the word at pos, or None. Apostrophes, straight and
+    curly, count as part of a word."""
+    if not text:
+        return None
+    def is_word(c):
+        return c.isalnum() or c in ("'", "\u2019")
+    at = is_word(text[pos]) if pos < len(text) else False
+    before = is_word(text[pos - 1]) if pos > 0 else False
+    if not at and not before:
+        return None
+    start = pos
+    while start > 0 and is_word(text[start - 1]):
+        start -= 1
+    if at:
+        end = pos
+        while end < len(text) and is_word(text[end]):
+            end += 1
+    else:
+        end = pos
+    return (start, end) if start < end else None
+
+
+def toggle_bold(text: str, cursor: int, selection=None):
+    """Wrap the selection or the word at the cursor in **, or unwrap a word
+    already wrapped; with neither, insert **** and sit between them."""
+    if selection:
+        start, end = selection
+        selected = text[start:end]
+        return text[:start] + f"**{selected}**" + text[end:], start + len(selected) + 4
+    word = word_at(text, cursor)
+    if word:
+        ws, we = word
+        # Toggle: remove bold if already wrapped
+        if ws >= 2 and we + 2 <= len(text) and text[ws-2:ws] == "**" and text[we:we+2] == "**":
+            return text[:ws-2] + text[ws:we] + text[we+2:], ws - 2
+        return text[:ws] + f"**{text[ws:we]}**" + text[we:], we + 4
+    return text[:cursor] + "****" + text[cursor:], cursor + 2
+
+
+def toggle_italic(text: str, cursor: int, selection=None):
+    """As toggle_bold, with single *; a word inside ** is not italic."""
+    if selection:
+        start, end = selection
+        selected = text[start:end]
+        return text[:start] + f"*{selected}*" + text[end:], start + len(selected) + 2
+    word = word_at(text, cursor)
+    if word:
+        ws, we = word
+        # Toggle: remove italic if wrapped in single * (but not **)
+        before_ok = ws >= 1 and text[ws-1] == "*" and (ws < 2 or text[ws-2] != "*")
+        after_ok = we < len(text) and text[we] == "*" and (we + 1 >= len(text) or text[we+1] != "*")
+        if before_ok and after_ok:
+            return text[:ws-1] + text[ws:we] + text[we+1:], ws - 1
+        return text[:ws] + f"*{text[ws:we]}*" + text[we:], we + 2
+    return text[:cursor] + "**" + text[cursor:], cursor + 1
+
+
+def insert_footnote(text: str, cursor: int):
+    """An inline footnote, ^[], with the cursor inside the brackets."""
+    return text[:cursor] + "^[]" + text[cursor:], cursor + 2
+
+
+def insert_frontmatter(text: str):
+    """(new_text, message): add whichever of Folio's frontmatter properties
+    the note lacks -- or a whole block if it has none -- leaving every
+    existing line as it was. new_text is None when nothing was missing."""
+    m = re.match(r"^---\n(.*?)\n---", text, re.DOTALL)
+    if m:
+        existing = set()
+        for line in m.group(1).split("\n"):
+            idx = line.find(":")
+            if idx > 0:
+                existing.add(line[:idx].strip())
+        missing = [p for p in _FRONTMATTER_PROPS if p not in existing]
+        if not missing:
+            return None, "All frontmatter properties already present."
+        new_lines = "\n".join(f"{p}: " for p in missing)
+        end_pos = m.end(1)
+        return text[:end_pos] + "\n" + new_lines + text[end_pos:], "Frontmatter inserted."
+    block = "\n".join(f"{p}: " for p in _FRONTMATTER_PROPS)
+    return f"---\n{block}\n---\n" + text, "Frontmatter inserted."
+
+
+# ── Find and replace ──────────────────────────────────────────────────────
+
+def find_matches(text: str, query: str) -> list:
+    """Start of every case-insensitive occurrence of query in text,
+    overlapping ones included, so stepping through finds each place the
+    query begins."""
+    if not query:
+        return []
+    lq, lt = query.lower(), text.lower()
+    matches, start = [], 0
+    while True:
+        pos = lt.find(lq, start)
+        if pos == -1:
+            return matches
+        matches.append(pos)
+        start = pos + 1
+
+
+def replace_one(text: str, pos: int, query: str, replacement: str):
+    """Replace the occurrence of query at pos: (new_text, cursor after it)."""
+    return text[:pos] + replacement + text[pos + len(query):], pos + len(replacement)
+
+
+def replace_all(text: str, query: str, replacement: str):
+    """(new_text, count): every case-insensitive occurrence replaced.
+
+    The replacement is literal text. It used to go to re.sub as a template,
+    so a backslash in it -- C:\\path, \\begin -- raised mid-keypress or
+    turned into a control character, and the count came from the
+    overlapping matches find_matches steps through rather than the
+    replacements made.
+    """
+    if not query:
+        return text, 0
+    return re.subn(re.escape(query), lambda _m: replacement, text, flags=re.IGNORECASE)
+
+
+# ── Updates ───────────────────────────────────────────────────────────────
+
+def commits_behind(app_dir: Path):
+    """How many commits this checkout's branch is behind its upstream, after
+    fetching; None when that cannot be known (not a git checkout, offline,
+    fetch failed)."""
+    if not (app_dir / ".git").is_dir():
+        return None
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(app_dir), "fetch", "--quiet"],
+            capture_output=True, timeout=20)
+        if r.returncode != 0:
+            return None  # offline or fetch error: don't trust refs
+        r = subprocess.run(
+            ["git", "-C", str(app_dir), "rev-list", "--count",
+             "HEAD..@{u}"],
+            capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            return int((r.stdout or "0").strip() or "0")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return None

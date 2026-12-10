@@ -2164,6 +2164,86 @@ def test_export_note():
     print("  export_note OK")
 
 
+def test_editing_commands():
+    c = folio_core
+    # Bold: wrap the word at the cursor, unwrap it, or open an empty pair.
+    assert c.toggle_bold("a word here", 4) == ("a **word** here", 10)
+    assert c.toggle_bold("a **word** here", 6) == ("a word here", 2)
+    assert c.toggle_bold("a  b", 2) == ("a **** b", 4)
+    assert c.toggle_bold("abc def", 0, (0, 3)) == ("**abc** def", 7)
+    # Italic: single stars, and bold is not italic.
+    assert c.toggle_italic("a word", 3) == ("a *word*", 8)
+    assert c.toggle_italic("a *word*", 4) == ("a word", 2)
+    assert c.toggle_italic("a **word**", 5) == ("a ***word***", 10)
+    # Apostrophes, straight and curly, are part of a word.
+    assert c.word_at("don’t stop", 2) == (0, 5)
+    assert c.word_at("it's", 4) == (0, 4)
+    assert c.word_at("a  b", 2) is None
+    assert c.insert_footnote("ab", 1) == ("a^[]b", 3)
+    # Frontmatter: only what is missing, every existing line kept.
+    new, msg = c.insert_frontmatter("---\ntags:\n  - a\ntitle: T\n---\nbody")
+    assert new.startswith("---\ntags:\n  - a\ntitle: T\n") and new.endswith("---\nbody")
+    assert "subtitle: " in new and new.count("title: ") == 2 and msg == "Frontmatter inserted."
+    full = "---\n" + "".join(f"{p}: x\n" for p in c._FRONTMATTER_PROPS) + "---\n"
+    assert c.insert_frontmatter(full) == (None, "All frontmatter properties already present.")
+    assert c.insert_frontmatter("body")[0].startswith("---\ntitle: \n")
+    print("  Editing commands OK")
+
+
+def test_find_and_replace():
+    c = folio_core
+    assert c.find_matches("Word word WORD", "word") == [0, 5, 10]
+    assert c.find_matches("aaa", "aa") == [0, 1]          # every place it begins
+    assert c.find_matches("text", "") == []
+    assert c.replace_one("a word b", 2, "word", "line") == ("a line b", 6)
+    # Literal replacement text: backslashes used to crash or turn into
+    # control characters.
+    assert c.replace_all("a Word here", "word", r"C:\path") == (r"a C:\path here", 1)
+    assert c.replace_all("x", "x", r"\begin") == (r"\begin", 1)
+    # The count is what was replaced.
+    assert c.replace_all("aaa", "aa", "b") == ("ba", 1)
+    assert c.replace_all("abc", "", "z") == ("abc", 0)
+    print("  Find and replace OK")
+
+
+def test_conflict_copy():
+    with tempfile.TemporaryDirectory() as td:
+        storage = VaultStorage(Path(td) / "vault")
+        entry = storage.create_entry("essay")
+        storage.save_entry(entry, "on disk")
+        assert storage.save_conflict_copy(entry, "mine") == "essay (conflict)"
+        assert storage.save_conflict_copy(entry, "mine again") == "essay (conflict 2)"
+        assert entry.path.read_text(encoding="utf-8") == "on disk"
+        assert (storage.vault_dir / "essay (conflict 2).md").read_text(encoding="utf-8") == "mine again"
+    print("  Conflict copy OK")
+
+
+def test_commits_behind():
+    import shutil as sh, subprocess as sp
+    if not sh.which("git"):
+        return
+    def g(cwd, *a):
+        sp.run(["git", "-C", str(cwd), *a], check=True, capture_output=True)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        assert folio_core.commits_behind(td) is None                # not a checkout
+        g(td, "init", "-q", "--bare", "origin.git")
+        g(td, "clone", "-q", "origin.git", "dev")
+        g(td / "dev", "config", "user.email", "t@t"); g(td / "dev", "config", "user.name", "t")
+        for msg in ("one", "two", "three"):
+            (td / "dev" / "f").write_text(msg, encoding="utf-8")
+            g(td / "dev", "add", "f"); g(td / "dev", "commit", "-qm", msg)
+            if msg == "one":
+                g(td / "dev", "push", "-q", "origin", "HEAD:main")
+                g(td, "clone", "-q", "origin.git", "deck")
+        assert folio_core.commits_behind(td / "deck") == 0
+        g(td / "dev", "push", "-q", "origin", "HEAD:main")
+        assert folio_core.commits_behind(td / "deck") == 2
+        g(td / "deck", "remote", "set-url", "origin", str(td / "gone.git"))
+        assert folio_core.commits_behind(td / "deck") is None       # offline
+    print("  commits_behind OK")
+
+
 def _stamp(dt):
     return dt.astimezone(folio.timezone.utc).strftime(folio.NoteHistory._STAMP)
 
@@ -2481,6 +2561,10 @@ if __name__ == "__main__":
     test_memoized_layout_division()
     test_core_has_no_terminal_ui()
     test_export_note()
+    test_editing_commands()
+    test_find_and_replace()
+    test_conflict_copy()
+    test_commits_behind()
     test_templates_accept_every_wrapper_argument()
     test_subtitle_in_docx_filters()
     test_typst_template_exists()

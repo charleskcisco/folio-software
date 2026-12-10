@@ -50,7 +50,8 @@ from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Button, Dialog, Label, TextArea
 
 from folio_core import (  # noqa: F401  -- re-exported for the app and its tests
-    export_note,
+    export_note, commits_behind, find_matches, replace_all, replace_one,
+    insert_footnote, insert_frontmatter, toggle_bold, toggle_italic, word_at,
     _APP_DIR, _aspell_argv, _aspell_dicts, _aspell_run, _atomic_write_text,
     _author_lastname, _autofit_tables, _bib_blocks, _BIB_GLOBALS,
     _BIB_HEADING_RE, _BIB_NOISE_FIELDS, _BIB_NOISE_RE, _bib_openers,
@@ -2158,17 +2159,7 @@ class FindReplacePanel:
             self.match_idx = -1
             self.status_text = ""
             return
-        text = self.editor_buf.text
-        lq = query.lower()
-        lt = text.lower()
-        self.matches = []
-        start = 0
-        while True:
-            pos = lt.find(lq, start)
-            if pos == -1:
-                break
-            self.matches.append(pos)
-            start = pos + 1
+        self.matches = find_matches(self.editor_buf.text, query)
 
     def _on_changed(self, buf):
         self._rebuild_matches()
@@ -2207,11 +2198,8 @@ class FindReplacePanel:
         pos = self.matches[self.match_idx]
         query = self.search_buf.text
         replacement = self.replace_buf.text
-        text = self.editor_buf.text
-        new_text = text[:pos] + replacement + text[pos + len(query):]
-        self.editor_buf.set_document(
-            Document(new_text, pos + len(replacement)), bypass_readonly=True,
-        )
+        new_text, cursor = replace_one(self.editor_buf.text, pos, query, replacement)
+        self.editor_buf.set_document(Document(new_text, cursor), bypass_readonly=True)
         self._rebuild_matches()
         if self.matches:
             self.match_idx = min(self.match_idx, len(self.matches) - 1)
@@ -2229,9 +2217,7 @@ class FindReplacePanel:
         if not query or not self.matches:
             return
         replacement = self.replace_buf.text
-        text = self.editor_buf.text
-        count = len(self.matches)
-        new_text = re.sub(re.escape(query), replacement, text, flags=re.IGNORECASE)
+        new_text, count = replace_all(self.editor_buf.text, query, replacement)
         self.editor_buf.set_document(
             Document(new_text, min(self.editor_buf.cursor_position, len(new_text))),
             bypass_readonly=True,
@@ -3636,25 +3622,7 @@ def create_app(storage):
         if _env("NO_UPDATE_CHECK"):
             return None
         loop = asyncio.get_running_loop()
-
-        def _count_behind():
-            try:
-                r = subprocess.run(
-                    ["git", "-C", str(_APP_DIR), "fetch", "--quiet"],
-                    capture_output=True, timeout=20)
-                if r.returncode != 0:
-                    return None  # offline or fetch error: don't trust refs
-                r = subprocess.run(
-                    ["git", "-C", str(_APP_DIR), "rev-list", "--count",
-                     "HEAD..@{u}"],
-                    capture_output=True, text=True, timeout=10)
-                if r.returncode == 0:
-                    return int((r.stdout or "0").strip() or "0")
-            except (OSError, subprocess.SubprocessError, ValueError):
-                return None
-            return None
-
-        n = await loop.run_in_executor(None, _count_behind)
+        n = await loop.run_in_executor(None, commits_behind, _APP_DIR)
         if n and n > 0:
             state.update_available = True
             state.update_count = n
@@ -3732,14 +3700,8 @@ def create_app(storage):
             # Never force-overwrite and never drop the buffer on the way
             # out: park it in a sibling conflict copy. The on-disk file
             # keeps the external (synced) content.
-            base = state.current_entry.path.stem
-            conflict_name = f"{base} (conflict)"
-            counter = 2
-            while (state.storage.vault_dir / f"{conflict_name}.md").exists():
-                conflict_name = f"{base} (conflict {counter})"
-                counter += 1
-            (state.storage.vault_dir / f"{conflict_name}.md").write_text(
-                editor_area.text, encoding="utf-8")
+            conflict_name = state.storage.save_conflict_copy(
+                state.current_entry, editor_area.text)
             conflict_msg = f"Sync conflict — saved as '{conflict_name}'."
         else:
             do_save(notify=False)
@@ -3793,112 +3755,35 @@ def create_app(storage):
         get_app().layout.focus(entry_list.window)
         get_app().invalidate()
 
-    def _word_at_cursor(buf):
-        """Return (start, end) of the word at cursor, or None."""
-        text = buf.text
-        pos = buf.cursor_position
-        if not text:
+    def _selection(buf):
+        """The buffer's selection as (start, end), or None."""
+        if not buf.selection_state:
             return None
-        def is_word(c):
-            return c.isalnum() or c in ("'", "\u2019")
-        at = is_word(text[pos]) if pos < len(text) else False
-        before = is_word(text[pos - 1]) if pos > 0 else False
-        if not at and not before:
-            return None
-        start = pos
-        while start > 0 and is_word(text[start - 1]):
-            start -= 1
-        if at:
-            end = pos
-            while end < len(text) and is_word(text[end]):
-                end += 1
-        else:
-            end = pos
-        return (start, end) if start < end else None
+        start = buf.selection_state.original_cursor_position
+        end = buf.cursor_position
+        return (start, end) if start <= end else (end, start)
+
+    def _apply_edit(buf, edit):
+        new_text, cursor = edit
+        buf.set_document(Document(new_text, cursor), bypass_readonly=True)
 
     def do_bold():
         buf = editor_area.buffer
-        if buf.selection_state:
-            start = buf.selection_state.original_cursor_position
-            end = buf.cursor_position
-            if start > end:
-                start, end = end, start
-            selected = buf.text[start:end]
-            new_text = buf.text[:start] + f"**{selected}**" + buf.text[end:]
-            buf.set_document(Document(new_text, start + len(selected) + 4), bypass_readonly=True)
-            return
-        word = _word_at_cursor(buf)
-        if word:
-            ws, we = word
-            text = buf.text
-            # Toggle: remove bold if already wrapped
-            if ws >= 2 and we + 2 <= len(text) and text[ws-2:ws] == "**" and text[we:we+2] == "**":
-                new_text = text[:ws-2] + text[ws:we] + text[we+2:]
-                buf.set_document(Document(new_text, ws - 2), bypass_readonly=True)
-            else:
-                new_text = text[:ws] + f"**{text[ws:we]}**" + text[we:]
-                buf.set_document(Document(new_text, we + 4), bypass_readonly=True)
-        else:
-            pos = buf.cursor_position
-            new_text = buf.text[:pos] + "****" + buf.text[pos:]
-            buf.set_document(Document(new_text, pos + 2), bypass_readonly=True)
+        _apply_edit(buf, toggle_bold(buf.text, buf.cursor_position, _selection(buf)))
 
     def do_italic():
         buf = editor_area.buffer
-        if buf.selection_state:
-            start = buf.selection_state.original_cursor_position
-            end = buf.cursor_position
-            if start > end:
-                start, end = end, start
-            selected = buf.text[start:end]
-            new_text = buf.text[:start] + f"*{selected}*" + buf.text[end:]
-            buf.set_document(Document(new_text, start + len(selected) + 2), bypass_readonly=True)
-            return
-        word = _word_at_cursor(buf)
-        if word:
-            ws, we = word
-            text = buf.text
-            # Toggle: remove italic if wrapped in single * (but not **)
-            before_ok = ws >= 1 and text[ws-1] == "*" and (ws < 2 or text[ws-2] != "*")
-            after_ok = we < len(text) and text[we] == "*" and (we + 1 >= len(text) or text[we+1] != "*")
-            if before_ok and after_ok:
-                new_text = text[:ws-1] + text[ws:we] + text[we+1:]
-                buf.set_document(Document(new_text, ws - 1), bypass_readonly=True)
-            else:
-                new_text = text[:ws] + f"*{text[ws:we]}*" + text[we:]
-                buf.set_document(Document(new_text, we + 2), bypass_readonly=True)
-        else:
-            pos = buf.cursor_position
-            new_text = buf.text[:pos] + "**" + buf.text[pos:]
-            buf.set_document(Document(new_text, pos + 1), bypass_readonly=True)
+        _apply_edit(buf, toggle_italic(buf.text, buf.cursor_position, _selection(buf)))
 
     def do_footnote():
         buf = editor_area.buffer
-        pos = buf.cursor_position
-        new_text = buf.text[:pos] + "^[]" + buf.text[pos:]
-        buf.set_document(Document(new_text, pos + 2), bypass_readonly=True)
+        _apply_edit(buf, insert_footnote(buf.text, buf.cursor_position))
 
     def do_insert_frontmatter():
-        text = editor_area.text
-        m = re.match(r"^---\n(.*?)\n---", text, re.DOTALL)
-        if m:
-            existing = set()
-            for line in m.group(1).split("\n"):
-                idx = line.find(":")
-                if idx > 0:
-                    existing.add(line[:idx].strip())
-            missing = [p for p in _FRONTMATTER_PROPS if p not in existing]
-            if not missing:
-                show_notification(state, "All frontmatter properties already present.")
-                return
-            new_lines = "\n".join(f"{p}: " for p in missing)
-            end_pos = m.end(1)
-            new_text = text[:end_pos] + "\n" + new_lines + text[end_pos:]
-        else:
-            block = "\n".join(f"{p}: " for p in _FRONTMATTER_PROPS)
-            new_text = f"---\n{block}\n---\n" + text
-        editor_area.buffer.set_document(Document(new_text, 0), bypass_readonly=True)
-        show_notification(state, "Frontmatter inserted.")
+        new_text, message = insert_frontmatter(editor_area.text)
+        if new_text is not None:
+            editor_area.buffer.set_document(Document(new_text, 0), bypass_readonly=True)
+        show_notification(state, message)
 
     async def cmd_version_history():
         entry = state.current_entry
