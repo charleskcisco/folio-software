@@ -22,6 +22,9 @@ export default defineConfig(async () => ({
           port: 1421,
         }
       : undefined,
+    // The bundled fonts live in the repository's fonts/, beside desktop/,
+    // where export also reads them.
+    fs: { allow: [".."] },
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],

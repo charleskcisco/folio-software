@@ -7,6 +7,7 @@ import { Service, ServiceError, CHANGED_ON_DISK } from "./service";
 import { createEditor, type Editor } from "./editor";
 import { rank } from "./rules";
 import { bindable, comboFromEvent, formatCombo, RESERVED } from "./keys";
+import { applyFont, availableFonts, DEFAULT_FONT, FONTS, installed } from "./fonts";
 import "./gui.css";
 
 type Note = { path: string; name: string; modified: number; pinned: boolean };
@@ -27,7 +28,8 @@ const S = {
   detailsMode: "form" as "form" | "yaml",
   autosaveSecs: 30,
   frontmatterProps: [] as string[],
-  dark: true,
+  scheme: "dark" as Scheme,
+  font: "",                               // "" is De Gruyter Serif
   spellLang: "",
   spellUnderline: true,
   pdfEngine: "typst",
@@ -240,9 +242,13 @@ function setView(view: typeof S.view) {
 
 // ── Theme ────────────────────────────────────────────────────────────────
 
+type Scheme = "dark" | "light" | "green" | "amber";
+const SCHEMES: [Scheme, string][] = [["dark", "Dark"], ["light", "Light"], ["green", "Green"], ["amber", "Amber"]];
+
+/** One of the deck's colour schemes; anything unknown is dark, as there. */
 function applyTheme(scheme: string | null) {
-  S.dark = scheme !== "light";
-  document.documentElement.dataset.theme = S.dark ? "dark" : "light";
+  S.scheme = SCHEMES.some(([s]) => s === scheme) ? scheme as Scheme : "dark";
+  document.documentElement.dataset.theme = S.scheme;
   const bg = getComputedStyle(document.documentElement).getPropertyValue("--side").trim();
   invoke("set_window_background", { color: bg }).catch(() => {});
 }
@@ -1102,7 +1108,7 @@ async function showTrash() {
       el("button", { class: "btn", text: "Done", onClick: () => close() }))));
 }
 
-async function setScheme(scheme: "light" | "dark") {
+async function setScheme(scheme: Scheme) {
   applyTheme(scheme);
   await svc.call("config.set", { key: "color_scheme", value: scheme }).catch(fail);
 }
@@ -1219,6 +1225,44 @@ function vaultRow(): HTMLElement {
   });
 }
 
+/** Settings' writing font: De Gruyter Serif, or one this computer has. */
+function fontRow(): HTMLElement {
+  const fonts = availableFonts();
+  const current = S.font || DEFAULT_FONT;
+  const select = el("select", { "aria-label": "Writing font" }) as HTMLSelectElement;
+  for (const group of ["Serif", "Sans serif", "Monospace"] as const) {
+    const og = el("optgroup", { label: group });
+    for (const f of fonts.filter((f) => f.group === group))
+      og.append(el("option", { value: f.name, text: f.name === DEFAULT_FONT ? `${f.name} (default)` : f.name }));
+    if (og.children.length) select.append(og);
+  }
+  // A font typed in under Other stays listed as itself.
+  const custom = !FONTS.some((f) => f.name === current);
+  if (custom) select.append(el("option", { value: current, text: current }));
+  select.append(el("option", { value: "\u0000other", text: "Other installed font…" }));
+  select.value = current;
+  const sample = el("div", { class: "font-sample", text: "The quick brown fox — “Abolition,” 1943." });
+  const set = async (name: string) => {
+    S.font = name === DEFAULT_FONT ? "" : name;
+    applyFont(S.font);
+    await setSetting("editor_font", S.font);
+  };
+  select.addEventListener("change", async () => {
+    if (select.value !== "\u0000other") { await set(select.value); return; }
+    const name = (await prompt("Other font", "Font name, as your computer lists it", custom ? current : "", "Use"))?.trim();
+    if (name && installed(name)) { await set(name); }
+    else if (name) toast(`“${name}” isn't installed on this computer.`);
+    select.value = S.font || DEFAULT_FONT;
+    if (name && installed(name) && !FONTS.some((f) => f.name === name)) {
+      select.insertBefore(el("option", { value: name, text: name }), select.lastElementChild);
+      select.value = name;
+    }
+  });
+  return el("div", { class: "font-setting" },
+    settingRow("Writing font", select, "For the editor. Exports are always set in De Gruyter Serif."),
+    sample);
+}
+
 /** Settings' Citations: a switch, then the .bib file it reads. */
 function citationRows(): HTMLElement {
   const box = el("div", { class: "citations" });
@@ -1327,8 +1371,9 @@ async function openSettings() {
   const close = overlay(el("div", { class: "dialog wide settings", role: "dialog", "aria-label": "Settings" },
     el("h2", { text: "Settings" }),
     el("h3", { text: "Appearance" }),
-    settingRow("Theme", segmented("Theme", [["dark", "Dark"], ["light", "Light"]],
-      S.dark ? "dark" : "light", (v) => setScheme(v as "dark" | "light"))),
+    settingRow("Theme", segmented("Theme", SCHEMES, S.scheme, (v) => setScheme(v)),
+      "The writerdeck's colour schemes."),
+    fontRow(),
     el("h3", { text: "Writing" }),
     settingRow("Save automatically", segmented("Save automatically",
       [[true, "On"], [false, "Off"]], S.autosaveSecs > 0, (on) => {
@@ -1423,6 +1468,8 @@ export async function start() {
   S.citations = cfg.citations === true;
   S.bibFile = typeof cfg.bib_file === "string" ? cfg.bib_file : "";
   applyTheme(cfg.color_scheme);
+  S.font = typeof cfg.editor_font === "string" ? cfg.editor_font : "";
+  applyFont(S.font);
   window.addEventListener("keydown", onCommandKey, true);
   window.addEventListener("keydown", onKey);
   await refreshList();

@@ -62,6 +62,7 @@ _SETTINGS = {
     # whether the desktop editor underlines misspellings as you type.
     "interface": lambda v: v in ("gui", "terminal"),
     "spell_underline": lambda v: isinstance(v, bool),
+    "editor_font": lambda v: isinstance(v, str) and len(v) < 100,
     # Desktop citations: off until a student who uses Zotero turns them
     # on; bib_file is a chosen .bib ("" searches the vault, as decks do).
     "citations": lambda v: isinstance(v, bool),

@@ -1,6 +1,17 @@
 /* Folio's desktop interface. Folio's own warm dark scheme and gold accent,
    in the platform's interface font, with a serif for the writing. */
 
+/* De Gruyter Serif: the font exports are set in, bundled with Folio under
+   the SIL Open Font License (fonts/LICENSE), and the default for writing. */
+@font-face { font-family: "De Gruyter Serif"; font-weight: 400; font-style: normal; font-display: block;
+  src: url("../../../fonts/De-Gruyter-Serif-Regular.otf") format("opentype"); }
+@font-face { font-family: "De Gruyter Serif"; font-weight: 400; font-style: italic; font-display: block;
+  src: url("../../../fonts/De-Gruyter-Serif-Italic.otf") format("opentype"); }
+@font-face { font-family: "De Gruyter Serif"; font-weight: 600 700; font-style: normal; font-display: block;
+  src: url("../../../fonts/De-Gruyter-Serif-Bold.otf") format("opentype"); }
+@font-face { font-family: "De Gruyter Serif"; font-weight: 600 700; font-style: italic; font-display: block;
+  src: url("../../../fonts/De-Gruyter-Serif-Bold-Italic.otf") format("opentype"); }
+
 :root, :root[data-theme="dark"] {
   --bg: #242322; --side: #1c1b1a; --panel: #2c2b29; --line: #3b3936;
   --fg: #ece6da; --muted: #a49c8e; --accent: #d6b36b; --accent-fg: #1c1b1a;
@@ -16,6 +27,22 @@
   --heading: #8a4f0f; --link: #1f52a0;
   color-scheme: light;
 }
+/* The deck's phosphor schemes (folio.py's green and amber). */
+:root[data-theme="green"] {
+  --bg: #070c07; --side: #050905; --panel: #0d140d; --line: #1d3a1d;
+  --fg: #16c60c; --muted: #0e8a0e; --accent: #2fe02f; --accent-fg: #070c07;
+  --sel: rgba(47, 224, 47, 0.16); --field: #0a110a; --danger: #ff6b5c;
+  --heading: #2fe02f; --link: #2fe02f;
+  color-scheme: dark;
+}
+:root[data-theme="amber"] {
+  --bg: #0f0a02; --side: #0b0701; --panel: #1a1305; --line: #3d2c08;
+  --fg: #ffb000; --muted: #9c6d08; --accent: #ffd75e; --accent-fg: #0f0a02;
+  --sel: rgba(255, 176, 0, 0.16); --field: #140d03; --danger: #ff6b5c;
+  --heading: #ffd75e; --link: #ffd75e;
+  color-scheme: dark;
+}
+:root { --display: "De Gruyter Serif", "Iowan Old Style", Palatino, Georgia, serif; }
 
 body.gui {
   margin: 0; height: 100vh; overflow: hidden; display: flex;
@@ -38,7 +65,7 @@ input, textarea { font: inherit; color: inherit; }
 }
 .drag { height: 28px; flex: none; }            /* the macOS traffic lights */
 .brand { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; }
-.wordmark { font: 600 21px "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
+.wordmark { font: 600 21px var(--display); }
 .icon-btn {
   width: 30px; height: 30px; border-radius: 7px; border: 1px solid var(--line);
   background: var(--panel); display: inline-flex; align-items: center; justify-content: center;
@@ -146,7 +173,7 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .editor .cm-editor { background: transparent; color: var(--fg); }
 .editor .cm-editor.cm-focused { outline: none; }
 .editor .cm-scroller {
-  font: 19px/1.65 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, Cambria, serif;
+  font: 19px/1.65 var(--writing-font, "De Gruyter Serif", Georgia, serif);
   overflow: visible;
 }
 .editor .cm-content { padding: 6px 0 40vh; caret-color: var(--accent); min-height: 60vh; }
@@ -181,7 +208,7 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .versions { display: flex; flex-direction: column; gap: 1px; }
 .preview { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 10px 12px; }
 .preview p { margin: 0 0 6px; }
-.serif { font: 15px/1.5 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; white-space: pre-wrap; }
+.serif { font: 15px/1.5 var(--writing-font, var(--display)); white-space: pre-wrap; }
 .row-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .row-btns.end { justify-content: flex-end; }
 .spell { border-bottom: 1px solid var(--line); padding: 8px 0; display: flex; flex-direction: column; gap: 6px; }
@@ -200,6 +227,11 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 0; }
 .setting-label { min-width: 0; overflow-wrap: anywhere; }
 .setting .seg, .setting select, .setting .btn { flex: none; }
+.font-setting { display: flex; flex-direction: column; gap: 4px; }
+.font-sample {
+  font: 18px/1.4 var(--writing-font, var(--display)); padding: 8px 12px; border-radius: 8px;
+  background: var(--field); border: 1px solid var(--line); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
 .path-setting { display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }
 .path-box {
   display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 10px;
@@ -235,7 +267,7 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 
 /* Exports */
 .exports { flex: 1; overflow: auto; padding: 26px 24px; }
-.exports h1 { font: 600 28px "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; margin: 0 0 14px; }
+.exports h1 { font: 600 28px var(--display); margin: 0 0 14px; }
 .export-row, .trash-row {
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; margin-bottom: 6px;
   border: 1px solid var(--line); border-radius: 9px; background: var(--panel); max-width: 760px;
@@ -256,7 +288,7 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .palette:focus, .dialog:focus { outline: none; }
 .dialog { max-width: 420px; padding: 20px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; }
 .dialog.wide { max-width: 560px; }
-.dialog h2 { margin: 0; font: 600 20px "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
+.dialog h2 { margin: 0; font: 600 20px var(--display); }
 .dialog h2.with-icon { display: flex; align-items: center; gap: 10px; font: 600 16px inherit; }
 .dialog h2.with-icon svg { color: var(--accent); }
 .dialog p { margin: 0; }
