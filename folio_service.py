@@ -27,6 +27,7 @@ else a library prints goes to stderr, which the caller should log.
 from __future__ import annotations
 
 import asyncio
+import re
 import json
 import os
 import sys
@@ -57,6 +58,10 @@ _SETTINGS = {
     "autosave_secs": lambda v: isinstance(v, int) and v >= 0,
     "spell_lang": lambda v: isinstance(v, str),
     "color_scheme": lambda v: isinstance(v, str),
+    # Desktop only: which interface the app opens (lib.rs reads it), and
+    # whether the desktop editor underlines misspellings as you type.
+    "interface": lambda v: v in ("gui", "terminal"),
+    "spell_underline": lambda v: isinstance(v, bool),
 }
 
 
@@ -262,6 +267,9 @@ class Service:
     # ── spelling and citations ──
 
     async def spell_check(self, text, lang=""):
+        # Citation keys (@lewis1943) aren't words; blank them, as the
+        # terminal's spell check does, so positions still line up.
+        text = re.sub(r"@\S+", lambda m: " " * len(m.group()), text)
         try:
             misspelled, suggestions = await core._spell_check(text, lang or "en_US")
         except core.SpellCheckError as exc:

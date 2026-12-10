@@ -5,12 +5,15 @@
   --bg: #242322; --side: #1c1b1a; --panel: #2c2b29; --line: #3b3936;
   --fg: #ece6da; --muted: #a49c8e; --accent: #d6b36b; --accent-fg: #1c1b1a;
   --sel: rgba(214, 179, 107, 0.16); --field: #1f1e1d; --danger: #e0715c;
+  /* The terminal's Markdown colours (folio.py's dark scheme). */
+  --heading: #e0af68; --link: #7aa2f7;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
   --bg: #f7f3ec; --side: #efe9df; --panel: #fcfaf6; --line: #ddd5c7;
   --fg: #2a2622; --muted: #665e53; --accent: #86621c; --accent-fg: #ffffff;
   --sel: rgba(134, 98, 28, 0.12); --field: #ffffff; --danger: #b3412c;
+  --heading: #8a4f0f; --link: #1f52a0;
   color-scheme: light;
 }
 
@@ -147,6 +150,11 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .editor .cm-content ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent) !important; }
 .editor .cm-activeLine { background: transparent; }
 .editor .cm-selectionMatch { background: var(--sel); }
+.editor .cm-list-marker {
+  display: inline-block; width: 1.5em; text-indent: 0; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.editor .cm-list-bullet { color: var(--accent); }
 .editor .cm-misspelled {
   text-decoration: underline wavy var(--danger); text-decoration-thickness: 1px;
   text-underline-offset: 4px; text-decoration-skip-ink: none;
@@ -170,7 +178,25 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .row-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .row-btns.end { justify-content: flex-end; }
 .spell { border-bottom: 1px solid var(--line); padding: 8px 0; display: flex; flex-direction: column; gap: 6px; }
-.spell-word { font-weight: 600; }
+.spell-word {
+  align-self: flex-start; font-weight: 600; border: 0; background: transparent; padding: 2px 4px;
+  margin-left: -4px; border-radius: 5px; text-align: left;
+}
+.spell-word:hover { background: var(--sel); }
+/* Settings */
+/* .dialog.settings: beats .dialog's overflow: hidden, so a short window scrolls. */
+.dialog.settings { max-height: 84vh; overflow-y: auto; gap: 10px; }
+.settings h3 {
+  margin: 8px 0 0; font-size: 11px; font-weight: 600; letter-spacing: 0.5px;
+  text-transform: uppercase; color: var(--muted);
+}
+.setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 0; }
+.setting-label { min-width: 0; overflow-wrap: anywhere; }
+.setting .seg, .setting select, .setting .btn { flex: none; }
+.setting select {
+  background: var(--field); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
+  padding: 5px 8px; font: inherit;
+}
 .spell-sugg { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .chip { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 2px 10px; font-size: 13px; }
 
@@ -194,6 +220,7 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
   width: 100%; max-width: 540px; background: var(--panel); border: 1px solid var(--line);
   border-radius: 12px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35); overflow: hidden;
 }
+.palette:focus, .dialog:focus { outline: none; }
 .dialog { max-width: 420px; padding: 20px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; }
 .dialog.wide { max-width: 560px; }
 .dialog h2 { margin: 0; font: 600 20px "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
@@ -202,9 +229,16 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .dialog p { margin: 0; }
 .palette-input { display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 48px; border-bottom: 1px solid var(--line); color: var(--muted); }
 .palette-input input { flex: 1; border: 0; outline: none; background: transparent; font-size: 16px; color: var(--fg); }
-.palette-list { padding: 6px; display: flex; flex-direction: column; max-height: 360px; overflow: auto; }
-.palette-row { display: flex; justify-content: space-between; gap: 12px; text-align: left; border: 0; border-radius: 7px; padding: 9px 11px; background: transparent; }
-.palette-row.on, .palette-row:hover { background: var(--sel); }
+.palette-list {
+  padding: 6px; display: flex; flex-direction: column; max-height: 360px;
+  overflow-x: hidden; overflow-y: auto; position: relative; scrollbar-gutter: stable;
+}
+.palette-row {
+  flex: none; display: flex; justify-content: space-between; gap: 12px; text-align: left;
+  border: 0; border-radius: 7px; padding: 9px 11px; background: transparent; width: 100%; box-sizing: border-box;
+}
+.palette-row.on { background: var(--sel); }
+.palette-row:focus-visible { outline: none; }
 .trash-list { max-height: 50vh; overflow: auto; }
 #toast {
   position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); max-width: calc(100% - 32px);

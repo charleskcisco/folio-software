@@ -307,7 +307,7 @@ const RELAUNCH_CODES = new Set([42, 43]);
 let relaunches: number[] = [];
 
 const exited = new Channel<number>();
-exited.onmessage = (code) => {
+exited.onmessage = async (code) => {
   if (RELAUNCH_CODES.has(code)) {
     const now = Date.now();
     relaunches = relaunches.filter((t) => now - t < 10_000);
@@ -317,6 +317,13 @@ exited.onmessage = (code) => {
         "\r\n\x1b[31mFolio keeps asking to restart.\x1b[0m " +
           "Stopping, rather than looping.\r\n",
       );
+      return;
+    }
+    // Options can switch to the new desktop interface. Restart the whole
+    // app rather than reload the page: the menu (and its Quit, which
+    // saves first in the new interface) is chosen at startup.
+    if ((await invoke<string>("ui_mode")) === "gui") {
+      await invoke("app_restart");
       return;
     }
     void launch();

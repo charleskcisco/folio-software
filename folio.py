@@ -4181,7 +4181,9 @@ def create_app(storage):
         ]
         trash = ("trash", f"Trash ({len(state.storage.list_trash())})")
         if _is_desktop():
-            items += [(None, "Storage"), trash]
+            items += [(None, "Storage"), trash,
+                      (None, "Interface"),
+                      ("interface", "Switch to the new desktop interface")]
         else:
             items += [(None, "Device"), ("wifi", "Wi-Fi…"), trash]
         return items
@@ -4325,6 +4327,15 @@ def create_app(storage):
                         # so everything rebinds to the new vault cleanly.
                         event.app.exit(result="restart")
                         return
+                elif choice == "interface":
+                    # Desktop only. The wrapper relaunches on exit code 43
+                    # and, finding interface=gui, opens the new interface;
+                    # its Settings switch back. No note is open here.
+                    cfg = _load_config()
+                    cfg["interface"] = "gui"
+                    _save_config(cfg)
+                    event.app.exit(result="restart")
+                    return
                 elif choice == "trash":
                     tidx = 0
                     while True:

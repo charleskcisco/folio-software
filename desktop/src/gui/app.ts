@@ -27,6 +27,11 @@ const S = {
   autosaveSecs: 30,
   frontmatterProps: [] as string[],
   dark: true,
+  spellLang: "",
+  spellUnderline: true,
+  pdfEngine: "typst",
+  vault: "",
+  tools: {} as Record<string, boolean>,
 };
 
 type Doc = {
@@ -68,6 +73,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 const ICON = {
   plus: '<path d="M12 5v14M5 12h14"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
@@ -144,7 +150,8 @@ function buildLayout() {
     $list,
     el("div", { class: "foot" },
       el("button", { class: "foot-btn", onClick: showExports }, icon("file"), "Exports"),
-      el("button", { class: "foot-btn", onClick: showTrash }, icon("trash"), "Trash")),
+      el("button", { class: "foot-btn", onClick: showTrash }, icon("trash"), "Trash"),
+      el("button", { class: "foot-btn", onClick: openSettings, title: `Settings (${MOD},)` }, icon("gear"), "Settings")),
     sidebarResizer(),
   );
   $crumb = el("div", { class: "crumb", "data-tauri-drag-region": "" });
@@ -383,10 +390,10 @@ let spellTimer = 0;
 let spellingOff = false;
 function scheduleSpelling(delay = 1200) {
   clearTimeout(spellTimer);
-  if (spellingOff || !doc) return;
+  if (spellingOff || !doc || !S.spellUnderline) return;
   spellTimer = window.setTimeout(async () => {
     try {
-      const r = await svc.call<{ misspelled: string[] }>("spell.check", { text: editor.getText() });
+      const r = await svc.call<{ misspelled: string[] }>("spell.check", { text: editor.getText(), lang: S.spellLang });
       editor.setMisspelled(r.misspelled);
     } catch {
       spellingOff = true;        // no aspell here: no underlines, no retries
@@ -623,34 +630,55 @@ async function renderHistory() {
     } })));
 }
 
+/** Where word occurs in text, as a whole word (letters either side don't
+ *  count, accented ones included). */
+function wordPattern(word: string): RegExp {
+  const esc = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{M}'’])${esc}(?![\\p{L}\\p{M}'’])`, "gu");
+}
+
 async function renderSpelling() {
   if (!doc) return;
   $panel.innerHTML = "";
   $panel.append(panelHead("Spelling"));
   let r: { misspelled: string[]; suggestions: Record<string, string[]> };
   try {
-    r = await svc.call("spell.check", { text: editor.getText() });
+    r = await svc.call("spell.check", { text: editor.getText(), lang: S.spellLang });
   } catch (e) {
     $panel.append(el("p", { class: "muted", text: e instanceof Error ? e.message : String(e) }));
     return;
   }
-  editor.setMisspelled(r.misspelled);
-  if (!r.misspelled.length) {
+  editor.setMisspelled(S.spellUnderline ? r.misspelled : []);
+  const text = editor.getText();
+  // In the order they appear, as the terminal's spell check goes.
+  const found = r.misspelled
+    .map((word) => ({ word, at: [...text.matchAll(wordPattern(word))].map((m) => m.index!) }))
+    .filter((w) => w.at.length)
+    .sort((a, b) => a.at[0] - b.at[0]);
+  if (!found.length) {
     $panel.append(el("p", { class: "muted", text: "No misspellings found." }));
     return;
   }
-  for (const word of r.misspelled) {
+  for (const { word, at } of found) {
     const sugg = r.suggestions[word.toLowerCase()] ?? [];
-    const box = el("div", { class: "spell" },
-      el("div", { class: "spell-word", text: word }),
+    let next = 0;
+    // The word itself: each click goes to its next occurrence.
+    const jump = el("button", { class: "spell-word", title: "Show in the note", onClick: () => {
+      const here = [...editor.getText().matchAll(wordPattern(word))].map((m) => m.index!);
+      if (!here.length) return;
+      const pos = here[next % here.length];
+      next++;
+      editor.select(pos, pos + word.length);
+      editor.focus();
+    } }, word, at.length > 1 ? el("span", { class: "muted small", text: ` ×${at.length}` }) : "");
+    const box = el("div", { class: "spell" }, jump,
       el("div", { class: "spell-sugg" },
         ...sugg.slice(0, 5).map((s) => el("button", { class: "chip", text: s, onClick: () => {
-          const re = new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g");
-          applyEdit(editor.getText().replace(re, s), editor.selection().to);
+          applyEdit(editor.getText().replace(wordPattern(word), s), editor.selection().to);
           renderSpelling();
         } })),
         el("button", { class: "link", text: "Add to dictionary", onClick: async () => {
-          await svc.call("spell.add", { word }).catch(fail);
+          await svc.call("spell.add", { word, lang: S.spellLang }).catch(fail);
           renderSpelling();
         } })));
     $panel.append(box);
@@ -700,15 +728,20 @@ function closeFind() { $findBar.hidden = true; editor.focus(); }
 
 // ── Overlays: palette, dialogs ───────────────────────────────────────────
 
-function overlay(content: HTMLElement, opts: { top?: boolean } = {}): () => void {
+function overlay(content: HTMLElement, opts: { top?: boolean; modal?: boolean } = {}): () => void {
   const o = document.getElementById("overlay")!;
   o.innerHTML = "";
   o.className = opts.top ? "top" : "";
   o.append(content);
   o.hidden = false;
   const close = () => { o.hidden = true; o.innerHTML = ""; if (S.view === "editor") editor.focus(); };
-  o.onclick = (e) => { if (e.target === o) close(); };
-  o.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+  o.onclick = (e) => { if (e.target === o && !opts.modal) close(); };
+  o.onkeydown = (e) => { if (e.key === "Escape" && !opts.modal) { e.preventDefault(); close(); } };
+  // Take the keyboard, so Escape reaches the overlay and typing can't go
+  // to the note behind it. A dialog that focuses a field or button of its
+  // own (right after this returns) keeps that focus.
+  content.tabIndex = -1;
+  content.focus();
   return close;
 }
 
@@ -718,11 +751,11 @@ function commands(): Command[] {
   const inNote = () => S.view === "editor" && !!doc;
   return [
     { label: "New note", hint: `${MOD}N`, run: newNote },
-    { label: "Export", hint: "PDF or Word", run: openExport, when: inNote },
+    { label: "Export as PDF", run: () => runExport("pdf"), when: inNote },
+    { label: "Export as Word document", hint: ".docx", run: () => runExport("docx"), when: inNote },
     { label: "Find and replace", hint: `${MOD}F`, run: openFind, when: inNote },
     { label: "Insert citation", run: insertCitation, when: inNote },
     { label: "Insert footnote", run: () => editCommand("edit.footnote").catch(fail), when: inNote },
-    { label: "Insert frontmatter", run: insertFrontmatter, when: inNote },
     { label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); }, when: inNote },
     { label: "Version history", run: () => { S.panel = ""; togglePanel("history"); }, when: inNote },
     { label: "Outline", hint: `${MOD}O`, run: () => togglePanel("outline"), when: inNote },
@@ -736,8 +769,7 @@ function commands(): Command[] {
       when: () => !document.body.classList.contains("no-sidebar") },
     { label: "Show sidebar", hint: SIDEBAR_KEY, run: () => toggleSidebar(true),
       when: () => document.body.classList.contains("no-sidebar") },
-    { label: "Exports", hint: "Exported files", run: showExports },
-    { label: "Trash", run: showTrash },
+    { label: "Settings", hint: `${MOD},`, run: openSettings },
     { label: "Light theme", run: () => setScheme("light"), when: () => S.dark },
     { label: "Dark theme", run: () => setScheme("dark"), when: () => !S.dark },
   ];
@@ -748,21 +780,43 @@ function openPalette() {
   const list = el("div", { class: "palette-list", role: "listbox" });
   let sel = 0;
   let shown: Command[] = [];
+  let rows: HTMLElement[] = [];
+  // One highlight, moved by the arrow keys or the pointer, and kept in
+  // view by scrolling the list itself -- scrollIntoView would also scroll
+  // the overlay around it, which is what shifted the rows sideways.
+  const highlight = (i: number, scroll = true) => {
+    rows[sel]?.classList.remove("on");
+    sel = Math.max(0, Math.min(i, rows.length - 1));
+    const row = rows[sel];
+    if (!row) return;
+    row.classList.add("on");
+    if (!scroll) return;
+    if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop - 6;
+    else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
+      list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight + 6;
+  };
   const draw = () => {
     const all = commands().filter((c) => !c.when || c.when());
     shown = all.map((c, i) => ({ c, i, r: rank(input.value, c.label) }))
       .filter((x) => x.r !== null).sort((a, b) => a.r! - b.r! || a.i - b.i).map((x) => x.c);
-    sel = Math.min(sel, Math.max(0, shown.length - 1));
     list.innerHTML = "";
-    shown.forEach((c, i) => list.append(el("button", { class: "palette-row" + (i === sel ? " on" : ""),
-      onClick: () => { close(); c.run(); } },
-      el("span", { text: c.label }), el("span", { class: "muted", text: c.hint ?? "" }))));
+    rows = shown.map((c, i) => el("button", { class: "palette-row", tabindex: "-1",
+      onClick: () => { close(); c.run(); },
+      onMousemove: () => { if (i !== sel) highlight(i, false); } },
+      el("span", { text: c.label }), el("span", { class: "muted", text: c.hint ?? "" })));
+    list.append(...rows);
     if (!shown.length) list.append(el("div", { class: "none", text: "No commands match." }));
+    list.scrollTop = 0;
+    sel = 0;
+    highlight(0);
   };
-  input.addEventListener("input", () => { sel = 0; draw(); });
+  input.addEventListener("input", draw);
   input.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); sel = Math.min(sel + 1, shown.length - 1); draw(); }
-    if (e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(sel - 1, 0); draw(); }
+    const page = Math.max(1, Math.floor(list.clientHeight / (rows[0]?.offsetHeight || 36)) - 1);
+    const moves: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
+    if (e.key in moves) { e.preventDefault(); highlight(sel + moves[e.key]); }
+    if (e.key === "Home" && !input.value) { e.preventDefault(); highlight(0); }
+    if (e.key === "End" && !input.value) { e.preventDefault(); highlight(rows.length - 1); }
     if (e.key === "Enter" && shown[sel]) { e.preventDefault(); close(); shown[sel].run(); }
   });
   const close = overlay(el("div", { class: "palette", role: "dialog", "aria-label": "Commands" },
@@ -856,18 +910,6 @@ async function trashNote() {
   } catch (e) { fail(e); }
 }
 
-async function insertFrontmatter() {
-  if (!doc) return;
-  const r = await svc.call<{ text: string | null; message: string }>("edit.insert_frontmatter", { text: currentText() });
-  if (r.text !== null) {
-    doc.fm = split(r.text).fm;
-    S.detailsOpen = true;
-    onEdit();
-    renderDetails();
-  }
-  toast(r.message);
-}
-
 async function insertCitation() {
   const r = await svc.call<{ file: string | null; error: string | null; citekeys: string[] }>("bib.list");
   if (!r.citekeys.length) {
@@ -902,34 +944,22 @@ async function insertCitation() {
 
 // ── Export ───────────────────────────────────────────────────────────────
 
-function openExport() {
+async function runExport(format: "pdf" | "docx") {
   if (!doc) return;
-  let format: "pdf" | "docx" = "pdf";
-  const seg = el("div", { class: "seg", role: "group", "aria-label": "Format" });
-  const drawSeg = () => {
-    seg.innerHTML = "";
-    for (const [v, t] of [["pdf", "PDF"], ["docx", "Word"]] as const)
-      seg.append(el("button", { text: t, "aria-pressed": String(format === v), onClick: () => { format = v; drawSeg(); } }));
-  };
-  drawSeg();
+  const kind = format === "pdf" ? "PDF" : "Word document";
   const progress = el("p", { class: "muted small", text: `${summary()}.` });
-  const go = el("button", { class: "btn", text: "Export", onClick: async () => {
-    if (!doc) return;
-    go.disabled = true;
-    const off = svc.on("export.progress", (p) => { progress.textContent = p.message; });
-    try {
-      const r = await svc.call<{ path: string }>("export.run", { path: doc.path, text: currentText(), format });
-      close();
-      exported(r.path);
-    } catch (e) {
-      progress.textContent = e instanceof Error ? e.message : String(e);
-      go.disabled = false;
-    } finally { off(); }
-  } });
-  const close = overlay(el("div", { class: "dialog", role: "dialog", "aria-label": "Export" },
-    el("h2", { text: `Export “${doc.name}”` }), el("div", { class: "field" }, "Format", seg), progress,
-    el("div", { class: "row-btns end" }, el("button", { class: "btn quiet", text: "Cancel", onClick: () => close() }), go)));
-  go.focus();
+  const close = overlay(el("div", { class: "dialog", role: "dialog", "aria-label": "Exporting" },
+    el("h2", { text: `Exporting “${doc.name}” as a ${kind}` }), progress), { modal: true });
+  const off = svc.on("export.progress", (p) => { progress.textContent = p.message; });
+  try {
+    await save();
+    const r = await svc.call<{ path: string }>("export.run", { path: doc.path, text: currentText(), format });
+    close();
+    exported(r.path);
+  } catch (e) {
+    close();
+    fail(e);
+  } finally { off(); }
 }
 
 function exported(path: string) {
@@ -1020,9 +1050,97 @@ function onKey(e: KeyboardEvent) {
   if (k === "y" && !isMac) { e.preventDefault(); document.execCommand("redo"); return; }
   const actions: Record<string, () => void> = {
     p: openPalette, s: () => { save(doc?.conflict ?? false).then(renderBanner); },
-    n: newNote, o: () => togglePanel("outline"), f: openFind,
+    n: newNote, o: () => togglePanel("outline"), f: openFind, ",": openSettings,
   };
   if (actions[k] && !e.shiftKey) { e.preventDefault(); actions[k](); }
+}
+
+// ── Settings ─────────────────────────────────────────────────────────────
+
+let autosaveTimer = 0;
+function startAutosave() {
+  clearInterval(autosaveTimer);
+  if (S.autosaveSecs > 0)
+    autosaveTimer = window.setInterval(() => { if (doc && !doc.conflict) save(); }, S.autosaveSecs * 1000);
+}
+
+async function setSetting(key: string, value: unknown) {
+  await svc.call("config.set", { key, value }).catch(fail);
+}
+
+/** A row of mutually exclusive buttons, like the Document details form's. */
+function segmented<T extends string | number | boolean>(
+  label: string, options: [T, string][], current: T, onPick: (v: T) => void,
+): HTMLElement {
+  const seg = el("div", { class: "seg", role: "group", "aria-label": label });
+  const draw = (cur: T) => {
+    seg.innerHTML = "";
+    for (const [v, t] of options)
+      seg.append(el("button", { text: t, "aria-pressed": String(v === cur),
+        onClick: () => { draw(v); onPick(v); } }));
+  };
+  draw(current);
+  return seg;
+}
+
+function settingRow(label: string, control: HTMLElement, note = ""): HTMLElement {
+  return el("div", { class: "setting" },
+    el("div", { class: "setting-label" }, label, note ? el("div", { class: "muted small", text: note }) : ""),
+    control);
+}
+
+async function openSettings() {
+  const dicts = await svc.call<string[]>("spell.dicts").catch(() => [] as string[]);
+  const lang = el("select", { "aria-label": "Spelling language" },
+    el("option", { value: "", text: "Default (en_US)" }),
+    ...dicts.map((d) => el("option", { value: d, text: d })));
+  (lang as HTMLSelectElement).value = S.spellLang;
+  lang.addEventListener("change", () => {
+    S.spellLang = (lang as HTMLSelectElement).value;
+    spellingOff = false;
+    setSetting("spell_lang", S.spellLang);
+    scheduleSpelling(0);
+  });
+  const engines: [string, string][] = [["typst", "Typst"]];
+  if (S.tools.libreoffice || S.pdfEngine === "libreoffice") engines.push(["libreoffice", "LibreOffice"]);
+
+  const close = overlay(el("div", { class: "dialog wide settings", role: "dialog", "aria-label": "Settings" },
+    el("h2", { text: "Settings" }),
+    el("h3", { text: "Appearance" }),
+    settingRow("Theme", segmented("Theme", [["dark", "Dark"], ["light", "Light"]],
+      S.dark ? "dark" : "light", (v) => setScheme(v as "dark" | "light"))),
+    el("h3", { text: "Writing" }),
+    settingRow("Save automatically", segmented("Save automatically",
+      [[true, "On"], [false, "Off"]], S.autosaveSecs > 0, (on) => {
+        S.autosaveSecs = on ? 30 : 0;
+        startAutosave();
+        setSetting("autosave_secs", S.autosaveSecs);
+      }), "A second after you stop typing. ⌘S always saves."),
+    settingRow("Underline misspellings", segmented("Underline misspellings",
+      [[true, "On"], [false, "Off"]], S.spellUnderline, (on) => {
+        S.spellUnderline = on;
+        setSetting("spell_underline", on);
+        if (on) { spellingOff = false; scheduleSpelling(0); } else editor.setMisspelled([]);
+      })),
+    settingRow("Spelling language", lang),
+    el("h3", { text: "Export" }),
+    settingRow("PDF engine", segmented("PDF engine", engines, S.pdfEngine, (v) => {
+      S.pdfEngine = v;
+      setSetting("pdf_engine", v);
+    })),
+    el("h3", { text: "Notes" }),
+    settingRow("Vault", el("button", { class: "btn quiet small", text: `Show in ${isMac ? "Finder" : "File Explorer"}`,
+      onClick: () => svc.call("files.reveal", { path: S.vault }) }), S.vault),
+    el("h3", { text: "Interface" }),
+    settingRow("Classic interface", el("button", { class: "btn quiet small", text: "Switch…", onClick: async () => {
+      if (!(await confirmDialog("Switch to the classic interface?",
+        "Folio will restart in its terminal-style interface, the one the writerdeck uses. "
+        + "Its Options screen (o) can switch back.", "Restart"))) return;
+      await flush();
+      await setSetting("interface", "terminal");
+      await invoke("app_restart");
+    } }), "The terminal-style interface, as on the writerdeck."),
+    el("div", { class: "row-btns end" }, el("button", { class: "btn", text: "Done", onClick: () => close() }))));
 }
 
 // ── Closing and quitting: save first ────────────────────────────────────
@@ -1071,13 +1189,18 @@ export async function start() {
   }
   const [info, cfg] = await Promise.all([svc.call("app.info"), svc.call("config.get")]);
   S.frontmatterProps = info.frontmatter;
+  S.vault = info.vault;
+  S.tools = info.tools;
   S.autosaveSecs = typeof cfg.autosave_secs === "number" ? cfg.autosave_secs : 30;
+  S.spellLang = typeof cfg.spell_lang === "string" ? cfg.spell_lang : "";
+  S.spellUnderline = cfg.spell_underline !== false;
+  S.pdfEngine = cfg.pdf_engine || "typst";
   applyTheme(cfg.color_scheme);
   window.addEventListener("keydown", onKey);
   await refreshList();
   // Autosave on Folio's own interval (0 = off); the list follows the
   // vault the way the terminal's watcher does.
-  if (S.autosaveSecs > 0) window.setInterval(() => { if (doc && !doc.conflict) save(); }, S.autosaveSecs * 1000);
+  startAutosave();
   await saveBeforeClosing();
   window.setInterval(() => { if (document.hasFocus()) refreshList(); }, 30_000);
   window.addEventListener("blur", () => { if (doc && !doc.conflict) save(); });

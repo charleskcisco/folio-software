@@ -7,8 +7,8 @@
 // goes through CodeMirror's transactions, so undo covers it.
 import { EditorState, Prec, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import {
-  Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate, keymap, drawSelection,
-  highlightActiveLine,
+  Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate, WidgetType, keymap,
+  drawSelection, highlightActiveLine,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
@@ -18,14 +18,15 @@ import { tags as t } from "@lezer/highlight";
 import { listContinuation } from "./rules";
 
 const markdownStyle = HighlightStyle.define([
-  { tag: t.heading1, fontSize: "1.45em", fontWeight: "600", lineHeight: "1.3" },
-  { tag: t.heading2, fontSize: "1.25em", fontWeight: "600" },
-  { tag: t.heading3, fontSize: "1.1em", fontWeight: "600" },
-  { tag: [t.heading4, t.heading5, t.heading6], fontWeight: "600" },
+  // Headings in the terminal's heading colour, as everywhere else.
+  { tag: t.heading1, fontSize: "1.45em", fontWeight: "600", lineHeight: "1.3", color: "var(--heading)" },
+  { tag: t.heading2, fontSize: "1.25em", fontWeight: "600", color: "var(--heading)" },
+  { tag: t.heading3, fontSize: "1.1em", fontWeight: "600", color: "var(--heading)" },
+  { tag: [t.heading4, t.heading5, t.heading6], fontWeight: "600", color: "var(--heading)" },
   { tag: t.strong, fontWeight: "700" },
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strikethrough, textDecoration: "line-through" },
-  { tag: [t.link, t.url], color: "var(--accent)" },
+  { tag: [t.link, t.url], color: "var(--link)" },
   { tag: t.monospace, fontFamily: "ui-monospace, Menlo, Consolas, monospace", fontSize: "0.88em" },
   { tag: t.quote, color: "var(--muted)", fontStyle: "italic" },
   // The syntax itself: #, *, >, list markers, link brackets.
@@ -72,6 +73,75 @@ const spellingPlugin = ViewPlugin.fromClass(class {
     return b.finish();
   }
 }, { decorations: (v) => v.decorations });
+
+// ── Lists, drawn as Obsidian draws them ──────────────────────────────────
+//
+// A bullet's marker ("-", "*", "+") shows as •, a number stays as typed,
+// and each item hangs: wrapped lines line up with its text, and nesting
+// indents a step per level. Only the drawing changes -- the file keeps
+// its Markdown. With the cursor at the very start of an item (Home), the
+// marker shows as typed, so it can be edited.
+
+const LIST_LINE = /^([ \t]*)([-*+]|\d+[.)])([ \t]+)/;
+const MARKER_W = 1.5;   // em: the marker's column
+const LEVEL_W = 1.6;    // em: one level of nesting
+
+class BulletWidget extends WidgetType {
+  constructor(readonly text: string, readonly bullet: boolean) { super(); }
+  eq(other: BulletWidget) { return other.text === this.text && other.bullet === this.bullet; }
+  toDOM() {
+    const span = document.createElement("span");
+    span.className = this.bullet ? "cm-list-marker cm-list-bullet" : "cm-list-marker";
+    span.textContent = this.bullet ? "•" : this.text;
+    return span;
+  }
+}
+
+function listLevel(indent: string): number {
+  const tabs = (indent.match(/\t/g) || []).length;
+  const spaces = indent.length - tabs;
+  return tabs + Math.ceil(spaces / 4);
+}
+
+const listPlugin = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(view: EditorView) { this.decorations = this.build(view); }
+  update(u: ViewUpdate) {
+    if (u.docChanged || u.viewportChanged || u.selectionSet) this.decorations = this.build(u.view);
+  }
+  build(view: EditorView): DecorationSet {
+    const b = new RangeSetBuilder<Decoration>();
+    const heads = view.state.selection.ranges.map((r) => r.head);
+    let inFrontmatter = false;
+    for (const { from, to } of view.visibleRanges) {
+      for (let pos = from; pos <= to;) {
+        const line = view.state.doc.lineAt(pos);
+        pos = line.to + 1;
+        if (line.number === 1 && line.text === "---") inFrontmatter = true;
+        else if (inFrontmatter && line.text === "---") { inFrontmatter = false; continue; }
+        if (inFrontmatter) continue;
+        const m = LIST_LINE.exec(line.text);
+        if (!m) continue;
+        const [whole, indent, marker] = m;
+        const end = line.from + whole.length;
+        const indentEm = listLevel(indent) * LEVEL_W + MARKER_W;
+        b.add(line.from, line.from, Decoration.line({
+          attributes: { style: `padding-left: ${indentEm}em; text-indent: -${MARKER_W}em` },
+        }));
+        // Show the marker as typed while the cursor is inside it.
+        if (heads.some((h) => h >= line.from && h < end)) continue;
+        b.add(line.from, end, Decoration.replace({
+          widget: new BulletWidget(marker, /[-*+]/.test(marker)),
+        }));
+      }
+    }
+    return b.finish();
+  }
+}, {
+  decorations: (v) => v.decorations,
+  // The drawn marker is one unit: arrows and backspace step over it whole.
+  provide: (p) => EditorView.atomicRanges.of((view) => view.plugin(p)?.decorations ?? Decoration.none),
+});
 
 // ── Enter: Folio's list continuation ────────────────────────────────────
 
@@ -126,6 +196,7 @@ export function createEditor(parent: HTMLElement, opts: {
     syntaxHighlighting(markdownStyle),
     misspelledWords,
     spellingPlugin,
+    listPlugin,
     Prec.high(keymap.of([
       { key: "Enter", run: continueList },
       ...opts.keys.map((k) => ({ key: k.key, run: () => { k.run(); return true; }, preventDefault: true })),

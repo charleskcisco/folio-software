@@ -78,21 +78,39 @@ fn app_exit(app: tauri::AppHandle) {
 
 #[tauri::command(async)]
 fn ui_mode() -> String {
-    match std::env::var("FOLIO_UI").as_deref() {
-        Ok("gui") => "gui".into(),
-        _ => "terminal".into(),
+    // FOLIO_UI overrides; otherwise the "interface" setting in Folio's
+    // config.json, which either interface can change.
+    if let Ok(v) = std::env::var("FOLIO_UI") {
+        return if v == "gui" { "gui".into() } else { "terminal".into() };
     }
+    let chosen = folio_config_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("config.json")).ok())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("interface").and_then(|i| i.as_str()).map(String::from));
+    if chosen.as_deref() == Some("gui") { "gui".into() } else { "terminal".into() }
+}
+
+/// Folio's config directory: folio_core._config_root("folio").
+fn folio_config_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    let base = dirs_next::config_dir();
+    #[cfg(not(windows))]
+    let base = dirs_next::home_dir().map(|h| h.join(".config"));
+    base.map(|b| b.join("folio"))
+}
+
+/// Relaunch the app -- after switching interface. The desktop interface
+/// saves before asking.
+#[tauri::command]
+fn app_restart(app: tauri::AppHandle) {
+    app.restart();
 }
 
 /// Where the service's stderr is logged: beside Folio's own folio.log, in
 /// the folder its config lives in (~/.config/folio, or %APPDATA%\folio).
 #[tauri::command(async)]
 fn service_log_path() -> Option<String> {
-    #[cfg(windows)]
-    let base = dirs_next::config_dir();
-    #[cfg(not(windows))]
-    let base = dirs_next::home_dir().map(|h| h.join(".config"));
-    base.map(|b| b.join("folio").join("service.log").to_string_lossy().into_owned())
+    folio_config_dir().map(|d| d.join("service.log").to_string_lossy().into_owned())
 }
 
 /// Paint the window -- and with a transparent title bar, the title bar --
@@ -273,6 +291,7 @@ pub fn run() {
             ui_mode,
             service_log_path,
             app_exit,
+            app_restart,
             service::service_start,
             service::service_send,
         ])
