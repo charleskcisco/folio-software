@@ -65,8 +65,12 @@
   style: "",
   spacing: "double",
   lastname: "",
+  font: "",
   doc,
 ) = {
+  // A font chosen in the desktop's Settings goes first, with the bundled
+  // faces behind it for any character it lacks. Decks never pass one.
+  let body-fonts = if font == "" { body-fonts } else { (font, ..body-fonts) }
   set text(
     font: body-fonts, size: 12pt, lang: "en",
     top-edge: box-top, bottom-edge: box-bottom,

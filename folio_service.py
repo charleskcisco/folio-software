@@ -63,6 +63,9 @@ _SETTINGS = {
     "interface": lambda v: v in ("gui", "terminal"),
     "spell_underline": lambda v: isinstance(v, bool),
     "editor_font": lambda v: isinstance(v, str) and len(v) < 100,
+    "export_font": lambda v: isinstance(v, str) and len(v) < 100,
+    # Desktop sidebar: each note by its file name or its frontmatter title.
+    "sidebar_label": lambda v: v in ("name", "title"),
     # Desktop citations: off until a student who uses Zotero turns them
     # on; bib_file is a chosen .bib ("" searches the vault, as decks do).
     "citations": lambda v: isinstance(v, bool),
@@ -82,6 +85,8 @@ class Service:
             vault, history=core.NoteHistory(core._config_root("folio") / "history"))
         self._config_lock = threading.Lock()
         self._bib_cache = None          # ((path, mtime_ns), parsed entries)
+        self._export_fonts = None       # typst's font families, asked once
+        self._titles = {}               # path -> (mtime, frontmatter title)
 
     # ── helpers ──
 
@@ -136,11 +141,43 @@ class Service:
 
     # ── notes ──
 
-    async def notes_list(self, query: str = ""):
-        entries = await asyncio.to_thread(self.storage.list_entries)
+    def _title(self, e: core.Entry) -> str:
+        """A note's frontmatter title, or "". Read from the file's head and
+        remembered until the file changes."""
+        key = str(e.path)
+        hit = self._titles.get(key)
+        if hit and hit[0] == e.modified:
+            return hit[1]
+        title = ""
+        try:
+            with open(core._win_long(e.path), "r", encoding="utf-8",
+                      errors="replace", newline="") as f:
+                head = f.read(8192).replace("\r\n", "\n")
+            title = core.parse_yaml_frontmatter(head).get("title", "").strip()
+        except OSError:
+            pass
+        self._titles[key] = (e.modified, title)
+        return title
+
+    async def notes_list(self, query: str = "", titles: bool = False):
+        """The notes, best match first. With titles, each carries its
+        frontmatter title too, and searching matches the title as well."""
+        def run():
+            entries = self.storage.list_entries()
+            if not titles:
+                return [(e, None) for e in core.fuzzy_filter_entries(entries, query or "")]
+            named = {str(e.path): self._title(e) for e in entries}
+            ranked = core._ranked(entries, query or "",
+                                  lambda e: f"{named[str(e.path)]} {e.name}".strip())
+            return [(e, named[str(e.path)]) for e in ranked]
         pinned = self._pinned()
-        return [self._note_json(e, pinned)
-                for e in core.fuzzy_filter_entries(entries, query or "")]
+        out = []
+        for e, title in await asyncio.to_thread(run):
+            j = self._note_json(e, pinned)
+            if title is not None:
+                j["title"] = title
+            out.append(j)
+        return out
 
     async def notes_read(self, path):
         e = self._entry(path)
@@ -267,7 +304,8 @@ class Service:
                   "params": {"request": _request_id, "message": message}})
 
         engine = core._initial_pdf_engine(core._load_config())
-        out = await core.export_note(self.storage, e, text, format, engine, notify)
+        out = await core.export_note(self.storage, e, text, format, engine, notify,
+                                     export_font=str(core._load_config().get("export_font") or ""))
         if out is None:
             raise ServiceError(FAILED, messages[-1] if messages else "Export failed.")
         return {"path": str(core._win_plain(out)), "message": messages[-1]}
@@ -299,6 +337,12 @@ class Service:
 
     async def spell_dicts(self):
         return await asyncio.to_thread(core._aspell_dicts)
+
+    async def fonts_export(self):
+        """The families an export can be set in: what typst finds."""
+        if self._export_fonts is None:
+            self._export_fonts = await asyncio.to_thread(core.typst_font_families)
+        return self._export_fonts
 
     async def bib_entries(self):
         """The .bib's entries with title, authors, year and Chicago notes,

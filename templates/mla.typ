@@ -76,8 +76,12 @@
   style: "",
   spacing: "double",
   lastname: "",
+  font: "",
   doc,
 ) = {
+  // A font chosen in the desktop's Settings goes first, with the bundled
+  // faces behind it for any character it lacks. Decks never pass one.
+  let body-fonts = if font == "" { body-fonts } else { (font, ..body-fonts) }
   // ── Page ───────────────────────────────────────────────────────────────
   //
   // MLA: 1in on all four sides, and the running head half an inch from the

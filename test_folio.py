@@ -365,6 +365,10 @@ def test_typst_wrapper():
         assert f"{key}: " in bare, key
     # spacing falls back to the default rather than an empty string.
     assert 'spacing: "double",' in bare
+    # An export font is passed only when one is chosen: a deck's main.typ
+    # stays exactly as it was.
+    assert "font:" not in bare
+    assert 'font: "Baskerville",' in _typst_wrapper({}, "body.typ", "Baskerville")
     print("  Typst wrapper OK")
 
 
@@ -374,7 +378,7 @@ def test_templates_accept_every_wrapper_argument():
     # field added to the wrapper but missed in one template fails that
     # style's every export, and only at export time.
     import re
-    keys = re.findall(r"^  (\w+): ", _typst_wrapper({}, "body.typ"), re.M)
+    keys = re.findall(r"^  (\w+): ", _typst_wrapper({}, "body.typ", "Some Font"), re.M)
     assert "subtitle" in keys
     for tpl in sorted(_TEMPLATES_DIR.glob("*.typ")):
         src = tpl.read_text(encoding="utf-8")
@@ -2931,11 +2935,12 @@ def test_chicago_citations_from_bib():
     a = e["abel2019"]
     assert (a["title"], a["year"], a["authors"]) == (
         "Freedom in Christ in Galatians: A Matter of Identity", "2019", "Ábel, František")
+    # CMOS 18: no place of publication.
     assert a["note"] == ("František Ábel, *Freedom in Christ in Galatians: A Matter of Identity*, "
-                         "2nd ed. (Tübingen: Mohr Siebeck, 2019).")
+                         "2nd ed. (Mohr Siebeck, 2019).")
     assert a["short"] == "Ábel, *Freedom in Christ in Galatians*."
     assert a["bib"] == ("Ábel, František. *Freedom in Christ in Galatians: A Matter of Identity*. "
-                        "2nd ed. Tübingen: Mohr Siebeck, 2019.")
+                        "2nd ed. Mohr Siebeck, 2019.")
     w = e["wright2015"]
     assert w["note"] == ("N. T. Wright et al., “Paul and the Faithfulness of God?” "
                          "*Journal for the Study of Paul* 4, no. 2 (2015): 101–120.")
@@ -2943,6 +2948,67 @@ def test_chicago_citations_from_bib():
     assert w["bib"].endswith("https://doi.org/10.1000/x_y~z.")
     g = e["agamben2017"]
     assert g["note"] == ("Giorgio Agamben, “The Sacred Man,” in *Homo Sacer*, ed. Daniel Heller-Roazen "
-                         "and Kevin Attell (Stanford: Stanford University Press, 2017), 71–74.")
+                         "and Kevin Attell (Stanford University Press, 2017), 71–74.")
     assert g["short"] == "Agamben, “The Sacred Man.”"
     assert e["who2010"]["short"] == "World Health Organization, *Health Report*."
+    # CMOS 18: three authors in a note is "First et al."; seven or more in
+    # a bibliography, the first three and et al.
+    three = folio_core.parse_bib_details(
+        "@book{t, title={T}, author={A, Ann and B, Bob and C, Cy}, year={2000}}")[0]
+    assert three["note"].startswith("Ann A et al., *T*") and three["short"].startswith("A et al.")
+    assert three["bib"].startswith("A, Ann, Bob B, and Cy C. *T*.")
+    seven = folio_core.parse_bib_details("@book{s, title={T}, author={"
+        + " and ".join(f"L{i}, F{i}" for i in range(7)) + "}, year={2000}}")[0]
+    assert seven["bib"].startswith("L0, F0, F1 L1, F2 L2, et al. *T*.")
+
+
+def test_export_font():
+    """A chosen export font reaches the PDF and the Word file; the
+    default leaves both exactly as before."""
+    import zipfile
+    families = folio_core.typst_font_families()
+    assert "De Gruyter Serif" in families
+    with tempfile.TemporaryDirectory() as td:
+        ref = folio_core.resolve_reference_doc({})
+        out = folio_core._reference_doc_with_font(ref, 'Baskerville & "Co"', td)
+        with zipfile.ZipFile(out) as z:
+            styles = z.read("word/styles.xml").decode()
+            theme = z.read("word/theme/theme1.xml").decode()
+            assert "De Gruyter Serif" not in styles and '"Aptos' not in styles + theme
+            assert 'w:ascii="Baskerville &amp; &quot;Co&quot;"' in styles
+            assert "Consolas" in styles                       # code keeps its font
+            assert sorted(z.namelist()) == sorted(zipfile.ZipFile(ref).namelist())
+        # A real typst run with the font set: the PDF names it.
+        other = next((f for f in ("Georgia", "Times New Roman", "Liberation Serif", "DejaVu Serif")
+                      if f in families), None)
+        if other and folio_core.detect_typst() and folio_core.detect_pandoc():
+            vault = Path(td) / "v"
+            vault.mkdir()
+            storage = folio_core.VaultStorage(vault)
+            entry = storage.create_entry("fonty")
+            text = "---\ntitle: Fonty\n---\n\nBody text.\n"
+            storage.save_entry(entry, text)
+            pdf = asyncio.run(folio_core.export_note(storage, entry, text, "pdf", "typst",
+                                                     lambda *a, **k: None, export_font=other))
+            assert pdf and other.replace(" ", "").encode() in Path(pdf).read_bytes()
+
+
+def test_service_note_titles():
+    """notes.list with titles: each note's frontmatter title, matched by
+    search; a note without one has an empty title."""
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        vault = td / "vault"
+        vault.mkdir()
+        (vault / "2627.h.12.essay.md").write_text("---\ntitle: \"The Abolition of Man\"\nauthor: A\n---\n\nText\n")
+        (vault / "plain.md").write_text("No frontmatter here.\n")
+        svc = _ServiceClient(td, vault)
+        try:
+            notes = {n["name"]: n for n in svc.ok("notes.list", titles=True)}
+            assert notes["2627.h.12.essay"]["title"] == "The Abolition of Man"
+            assert notes["plain"]["title"] == ""
+            assert [n["name"] for n in svc.ok("notes.list", query="abolition", titles=True)] == ["2627.h.12.essay"]
+            assert "title" not in svc.ok("notes.list")[0]
+            assert svc.call("config.set", key="sidebar_label", value="heading")["error"]["code"] == -32003
+        finally:
+            svc.close()

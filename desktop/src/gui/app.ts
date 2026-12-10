@@ -7,10 +7,10 @@ import { Service, ServiceError, CHANGED_ON_DISK } from "./service";
 import { createEditor, type Editor } from "./editor";
 import { rank } from "./rules";
 import { bindable, comboFromEvent, formatCombo, RESERVED } from "./keys";
-import { applyFont, availableFonts, DEFAULT_FONT, FONTS, installed } from "./fonts";
+import { applyFont, availableFonts, DEFAULT_FONT, FONTS, installed, stackFor } from "./fonts";
 import "./gui.css";
 
-type Note = { path: string; name: string; modified: number; pinned: boolean };
+type Note = { path: string; name: string; modified: number; pinned: boolean; title?: string };
 type Fields = Record<string, string>;
 
 const isMac = navigator.platform.toUpperCase().includes("MAC");
@@ -37,8 +37,10 @@ const S = {
   tools: {} as Record<string, boolean>,
   keys: {} as Record<string, string>,   // command id -> combination ("" = none)
   citations: false,                       // off until turned on in Settings
-  bibFile: "",                            // a chosen .bib; "" searches the vault
+  bibFile: "",                            // a chosen .bib; "" searches the directory
   vaultFromEnv: false,
+  exportFont: "",                         // "" is De Gruyter Serif
+  sidebarLabel: "name" as "name" | "title",
 };
 
 type Doc = {
@@ -257,7 +259,7 @@ function applyTheme(scheme: string | null) {
 
 async function refreshList() {
   const query = S.query;
-  const notes = await svc.call<Note[]>("notes.list", { query });
+  const notes = await svc.call<Note[]>("notes.list", { query, titles: S.sidebarLabel === "title" });
   if (query !== S.query) return;          // a newer search has started
   S.notes = notes;
   renderList();
@@ -268,10 +270,13 @@ function renderList() {
   const searching = S.query.trim() !== "";
   const pinned = searching ? [] : S.notes.filter((n) => n.pinned);
   const rest = searching ? S.notes : S.notes.filter((n) => !n.pinned);
+  // By title when Settings says so and the note has one; the file name
+  // is still there on hover.
+  const label = (n: Note) => (S.sidebarLabel === "title" && n.title) || n.name;
   const row = (n: Note) => el("button", {
     class: "row" + (doc?.path === n.path && S.view === "editor" ? " on" : ""),
     title: n.name, onClick: () => openNote(n.path), onContextmenu: (e: MouseEvent) => noteMenu(n, e),
-  }, el("span", { class: "name", text: n.name }), el("span", { class: "date", text: shortDate(n.modified) }));
+  }, el("span", { class: "name", text: label(n) }), el("span", { class: "date", text: shortDate(n.modified) }));
   if (pinned.length) {
     $list.append(el("div", { class: "heading", text: "Pinned" }), ...pinned.map(row));
   }
@@ -1078,7 +1083,7 @@ async function insertCitation() {
     if (text === "note") note(b.note);
     else if (text === "short") note(b.short);
     else if (text === "bib") editor.insert(b.bib);
-    else editor.insert(`[@${b.key}]`);
+    else editor.insert(`@${b.key}`);
     svc.call("bib.used", { key: b.key }).catch(() => {});
   };
   const k = (keys: string, what: string) => el("span", { class: "pick-hint" }, el("b", { text: keys }), ` ${what}`);
@@ -1269,7 +1274,7 @@ async function choosePath(kind: "folder" | "bib", title: string, start: string):
 
 /** A location in Settings: where it is, and buttons to change it, show
  *  it, and -- for a choice that has an automatic default -- go back to
- *  that. The vault and the .bib file both use it. */
+ *  that. The notes directory and the .bib file both use it. */
 function pathRow(o: {
   label: string; path: string; empty: string; note?: string;
   change?: () => void; changeText?: string; reset?: () => void; resetText?: string;
@@ -1290,28 +1295,30 @@ function pathRow(o: {
 
 function vaultRow(): HTMLElement {
   return pathRow({
-    label: "Vault", path: S.vault, empty: "",
-    note: S.vaultFromEnv ? "Set by FOLIO_VAULT, which overrides this setting." : "The folder your notes are in. Obsidian can open the same folder.",
+    label: "Directory", path: S.vault, empty: "",
+    note: S.vaultFromEnv ? "Set by the FOLIO_VAULT environment variable, which overrides this setting."
+      : "The folder in which notes reside.",
     change: S.vaultFromEnv ? undefined : async () => {
-      const dir = await choosePath("folder", "Choose your vault folder", S.vault);
+      const dir = await choosePath("folder", "Choose the folder for your notes", S.vault);
       if (!dir || dir === S.vault) return;
       if (!(await confirmDialog("Open this folder?",
-        `Folio will restart and use “${dir}” as your vault. Your current notes stay where they are.`, "Restart"))) return;
+        `Folio will restart and use the notes in “${dir}”. The notes in the current folder stay where they are.`, "Restart"))) return;
       await flush();
       try { await svc.call("config.set", { key: "vault", value: dir }); }
       catch (e) { fail(e); return; }
       if ("__TAURI_INTERNALS__" in window) await invoke("app_restart");
-      else toast("Restart the dev bridge to use the new vault.");
+      else toast("Restart the dev bridge to use the new directory.");
     },
   });
 }
 
-/** Settings' writing font: De Gruyter Serif, or one this computer has. */
+/** Settings' editor font: De Gruyter Serif, or one this computer has. */
 function fontRow(): HTMLElement {
   const fonts = availableFonts();
   const current = S.font || DEFAULT_FONT;
-  const select = el("select", { "aria-label": "Writing font" }) as HTMLSelectElement;
+  const select = el("select", { "aria-label": "Editor font" }) as HTMLSelectElement;
   for (const group of ["Serif", "Sans serif", "Monospace"] as const) {
+    // (Editor fonts: what the window can draw.)
     const og = el("optgroup", { label: group });
     for (const f of fonts.filter((f) => f.group === group))
       og.append(el("option", { value: f.name, text: f.name === DEFAULT_FONT ? `${f.name} (default)` : f.name }));
@@ -1322,7 +1329,7 @@ function fontRow(): HTMLElement {
   if (custom) select.append(el("option", { value: current, text: current }));
   select.append(el("option", { value: "\u0000other", text: "Other installed font…" }));
   select.value = current;
-  const sample = el("div", { class: "font-sample", text: "The quick brown fox — “Abolition,” 1943." });
+  const sample = el("div", { class: "font-sample", text: SAMPLE });
   const set = async (name: string) => {
     S.font = name === DEFAULT_FONT ? "" : name;
     applyFont(S.font);
@@ -1340,7 +1347,45 @@ function fontRow(): HTMLElement {
     }
   });
   return el("div", { class: "font-setting" },
-    settingRow("Writing font", select, "For the editor. Exports are always set in De Gruyter Serif."),
+    settingRow("Editor font", select, "The font you write in."),
+    sample);
+}
+
+const SAMPLE = "There was a boy called Eustace Clarence Scrubb, and he almost deserved it.";
+
+/** Settings' export font: any family typst can find here -- the bundled
+ *  De Gruyter Serif first, then the usual book faces, then everything. */
+function exportFontRow(): HTMLElement {
+  const select = el("select", { "aria-label": "Export font" }) as HTMLSelectElement;
+  const current = S.exportFont || DEFAULT_FONT;
+  select.append(el("option", { value: current, text: current === DEFAULT_FONT ? `${current} (default)` : current }));
+  select.value = current;
+  select.disabled = true;
+  const sample = el("div", { class: "font-sample", text: SAMPLE });
+  sample.style.fontFamily = stackFor(current);
+  svc.call<string[]>("fonts.export").then((families) => {
+    const have = new Set(families);
+    select.innerHTML = "";
+    const add = (parent: HTMLElement, f: string) =>
+      parent.append(el("option", { value: f, text: f === DEFAULT_FONT ? `${f} (default)` : f }));
+    add(select, DEFAULT_FONT);
+    const common = el("optgroup", { label: "Suggested" });
+    for (const f of FONTS) if (f.name !== DEFAULT_FONT && have.has(f.name)) add(common, f.name);
+    if (common.children.length) select.append(common);
+    const all = el("optgroup", { label: "All fonts" });
+    for (const f of families) if (f !== DEFAULT_FONT && !f.startsWith("De Gruyter Sans Math")) add(all, f);
+    select.append(all);
+    if (!have.has(current) && current !== DEFAULT_FONT) add(select, current);   // since uninstalled
+    select.value = current;
+    select.disabled = false;
+  }).catch(fail);
+  select.addEventListener("change", async () => {
+    S.exportFont = select.value === DEFAULT_FONT ? "" : select.value;
+    sample.style.fontFamily = stackFor(select.value);
+    await setSetting("export_font", S.exportFont);
+  });
+  return el("div", { class: "font-setting" },
+    settingRow("Export font", select, "For PDFs and Word documents. A Word file shows it only where the font is installed."),
     sample);
 }
 
@@ -1360,7 +1405,7 @@ function citationRows(): HTMLElement {
     const n = found.citekeys.length, count = `${n} citation${n === 1 ? "" : "s"}`;
     const status = S.bibFile
       ? (found.error === "not_exists" ? "That file is missing." : `${count}.`)
-      : found.file ? `Found in the vault: ${count}.` : "No .bib file in the vault yet. Choose one, or export one from Zotero into the vault.";
+      : found.file ? `Found in the notes directory: ${count}.` : "No .bib file in the notes directory yet. Choose one, or export one from Zotero into it.";
     box.append(pathRow({
       label: "Bibliography", path: S.bibFile || found.file || "", empty: "None chosen", note: status,
       changeText: "Choose…",
@@ -1373,7 +1418,7 @@ function citationRows(): HTMLElement {
         draw();
       },
       reset: S.bibFile ? async () => { S.bibFile = ""; await setSetting("bib_file", ""); draw(); } : undefined,
-      resetText: "Search the vault",
+      resetText: "Search the directory",
     }));
   };
   draw();
@@ -1453,8 +1498,14 @@ async function openSettings() {
     el("h2", { text: "Settings" }),
     el("h3", { text: "Appearance" }),
     settingRow("Theme", segmented("Theme", SCHEMES, S.scheme, (v) => setScheme(v)),
-      "The writerdeck's colour schemes."),
+      "Folio's colour schemes."),
     fontRow(),
+    settingRow("Sidebar shows", segmented("Sidebar shows", [["name", "File name"], ["title", "Title"]],
+      S.sidebarLabel, async (v) => {
+        S.sidebarLabel = v;
+        await setSetting("sidebar_label", v);
+        refreshList();
+      }), "A title comes from the note's frontmatter; notes without one show their file name."),
     el("h3", { text: "Writing" }),
     settingRow("Save automatically", segmented("Save automatically",
       [[true, "On"], [false, "Off"]], S.autosaveSecs > 0, (on) => {
@@ -1474,6 +1525,7 @@ async function openSettings() {
       S.pdfEngine = v;
       setSetting("pdf_engine", v);
     })),
+    exportFontRow(),
     el("h3", { text: "Notes" }),
     vaultRow(),
     el("h3", { text: "Citations" }),
@@ -1481,8 +1533,8 @@ async function openSettings() {
     el("h3", { text: "Hotkeys" }),
     hotkeyRows(),
     el("h3", { text: "Interface" }),
-    settingRow("Classic interface", el("button", { class: "btn quiet small", text: "Switch…", onClick: async () => {
-      if (!(await confirmDialog("Switch to the classic interface?",
+    settingRow("Classic writerdeck interface", el("button", { class: "btn quiet small", text: "Switch…", onClick: async () => {
+      if (!(await confirmDialog("Switch to the classic writerdeck interface?",
         "Folio will restart in its terminal-style interface, the one the writerdeck uses. "
         + "Its Options screen (o) can switch back.", "Restart"))) return;
       await flush();
@@ -1548,6 +1600,8 @@ export async function start() {
   S.keys = cfg.keybindings && typeof cfg.keybindings === "object" ? cfg.keybindings : {};
   S.citations = cfg.citations === true;
   S.bibFile = typeof cfg.bib_file === "string" ? cfg.bib_file : "";
+  S.exportFont = typeof cfg.export_font === "string" ? cfg.export_font : "";
+  S.sidebarLabel = cfg.sidebar_label === "title" ? "title" : "name";
   applyTheme(cfg.color_scheme);
   S.font = typeof cfg.editor_font === "string" ? cfg.editor_font : "";
   applyFont(S.font);

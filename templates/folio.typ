@@ -88,8 +88,13 @@
   style: "",
   spacing: "double",
   lastname: "",
+  font: "",
   doc,
 ) = {
+  // A font chosen in the desktop's Settings goes first, with the bundled
+  // faces behind it for any character it lacks. Decks never pass one.
+  let body-fonts = if font == "" { body-fonts } else { (font, ..body-fonts) }
+  let heading-fonts = if font == "" { heading-fonts } else { body-fonts }
   // style, course, instructor and lastname are accepted and unused.
   // _typst_wrapper passes the same arguments to every template, and the
   // styles that needed them now have templates of their own.

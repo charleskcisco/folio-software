@@ -702,6 +702,43 @@ def resolve_reference_doc(yaml: dict) -> Optional[Path]:
     return None
 
 
+def _reference_doc_with_font(ref_doc: Path, font: str, out_dir) -> Path:
+    """A copy of ref_doc whose text and heading fonts are font.
+
+    Word reads a style's font from styles.xml and, where a style follows
+    the theme, from theme1.xml; both name De Gruyter Serif or Aptos, and
+    every one of those becomes font. Code (Consolas) is left alone.
+    """
+    import zipfile
+    from xml.sax.saxutils import escape
+    name = escape(font, {'"': "&quot;"})
+    out = Path(out_dir) / "reference-font.docx"
+    with zipfile.ZipFile(ref_doc) as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename in ("word/styles.xml", "word/theme/theme1.xml"):
+                xml = data.decode("utf-8")
+                for old in ("De Gruyter Serif", "Aptos Display", "Aptos"):
+                    xml = xml.replace(f'"{old}"', f'"{name}"')
+                data = xml.encode("utf-8")
+            zout.writestr(item, data)
+    return out
+
+
+def typst_font_families() -> list:
+    """Every font family typst can set a PDF in here, bundled ones
+    included: the export font can only be one of these."""
+    typst = detect_typst()
+    if not typst:
+        return []
+    try:
+        r = subprocess.run([typst, "fonts", *_typst_font_args(typst)], capture_output=True,
+                           encoding="utf-8", errors="replace", timeout=60, **_no_console())
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return sorted({ln.strip() for ln in r.stdout.splitlines() if ln.strip()}, key=str.lower)
+
+
 def _env_bin(var: str) -> Optional[str]:
     """A helper binary named by an environment variable, or None.
 
@@ -1585,11 +1622,13 @@ def _typst_font_args(typst: str) -> list:
     return args
 
 
-def _typst_wrapper(yaml: dict, body_name: str) -> str:
+def _typst_wrapper(yaml: dict, body_name: str, font: str = "") -> str:
     """Source for the main .typ: configure the template, include the body.
 
     Pure string generation -- no filesystem, no subprocess -- so the
-    template wiring stays testable without typst installed.
+    template wiring stays testable without typst installed. font is the
+    desktop's export font; passed only when chosen, so a deck's main.typ
+    is unchanged.
     """
     fields = [
         ("title", yaml.get("title", "")),
@@ -1602,6 +1641,8 @@ def _typst_wrapper(yaml: dict, body_name: str) -> str:
         ("spacing", yaml.get("spacing", "") or _DEFAULT_SPACING),
         ("lastname", _author_lastname(yaml)),
     ]
+    if font:
+        fields.append(("font", font))
     args = "".join(f"  {k}: {_typst_str(v)},\n" for k, v in fields)
     return (
         '#import "folio.typ": conf\n'
@@ -2220,7 +2261,8 @@ def parse_bib_lightweight(text: str) -> list[BibEntry]:
 # The deck reads only citekeys (parse_bib_lightweight): a full parse of an
 # 800-entry Zotero library is wasted work on a Pi Zero for a list that
 # shows keys. The desktop shows titles, authors and years, and inserts
-# notes and bibliography entries in the Chicago notes-bibliography style.
+# notes and bibliography entries in Chicago notes-bibliography, 18th
+# edition -- the edition of the bundled CSL that exports use.
 
 _TEX_ACCENTS = {"'": "\u0301", "`": "\u0300", "^": "\u0302", '"': "\u0308", "~": "\u0303",
                 "=": "\u0304", ".": "\u0307", "u": "\u0306", "v": "\u030c", "H": "\u030b",
@@ -2329,22 +2371,28 @@ def _join_list(items):
     return ", ".join(items[:-1]) + ", and " + items[-1]
 
 
-def _note_names(names, et_al_from=4):
-    if len(names) >= et_al_from:
+def _note_names(names):
+    """CMOS 18 (14.76): one or two authors in a note; three or more, the
+    first and et al."""
+    if len(names) >= 3:
         return _full(names[0]) + " et al."
     return _join_list([_full(n) for n in names])
 
 
 def _short_names(names):
-    if len(names) >= 4:
+    if len(names) >= 3:
         return names[0][1] + " et al."
     return _join_list([n[1] for n in names])
 
 
 def _bib_names_text(names):
-    """Last, First, First Last, and First Last -- the first name inverted."""
+    """Last, First, First Last, and First Last -- the first name inverted.
+    CMOS 18 (13.78): up to six names; seven or more, the first three and
+    et al."""
     if not names:
         return ""
+    if len(names) > 6:
+        return _inverted(names[0]) + ", " + ", ".join(_full(n) for n in names[1:3]) + ", et al."
     first = _inverted(names[0])
     if len(names) == 1:
         return first
@@ -2401,14 +2449,13 @@ def _thesis_kind(e, capital):
 
 
 def _pub(e) -> str:
-    """Place: Publisher, Year -- whichever of them there are."""
-    place, pub = e.get("address", ""), e.get("publisher", "")
-    head = f"{place}: {pub}" if place and pub else place or pub
-    return ", ".join(x for x in (head, e.get("year", "")) if x)
+    """Publisher, Year -- whichever there are. CMOS 18 drops the place of
+    publication (14.129)."""
+    return ", ".join(x for x in (e.get("publisher", ""), e.get("year", "")) if x)
 
 
 def chicago_note(e: dict) -> str:
-    """A full first note, CMOS 17 notes-bibliography."""
+    """A full first note, CMOS 18 notes-bibliography."""
     who = _note_names(e["authors"])
     eds = e["editors"]
     if not who and eds and e["type"] not in _PART_TYPES:
@@ -2466,7 +2513,7 @@ def chicago_short_note(e: dict) -> str:
 
 
 def chicago_bibliography(e: dict) -> str:
-    """A bibliography entry, CMOS 17 notes-bibliography."""
+    """A bibliography entry, CMOS 18 notes-bibliography."""
     names = e["authors"]
     eds = e["editors"]
     if names:
@@ -2963,7 +3010,8 @@ def _default_vault() -> Path:
     return Path.home() / "Documents" / "Journal"
 
 
-async def export_note(storage, entry, content, export_format, pdf_engine_setting, notify):
+async def export_note(storage, entry, content, export_format, pdf_engine_setting, notify,
+                      export_font: str = ""):
     """Export the note at entry, whose text is content, as "pdf" or "docx".
 
     Returns the exported file's path, or None when it did not export --
@@ -3221,7 +3269,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
             def _assemble():
                 shutil.copy(template, Path(tmp_dir) / "folio.typ")
                 (Path(tmp_dir) / "main.typ").write_text(
-                    _typst_wrapper(yaml, "body.typ"), encoding="utf-8")
+                    _typst_wrapper(yaml, "body.typ", export_font), encoding="utf-8")
 
             await loop.run_in_executor(None, _assemble)
             # --font-path, so the bundled faces are found whether or
@@ -3255,6 +3303,9 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
         await loop.run_in_executor(
             None, lambda: lua_path.write_text(lua_code, encoding="utf-8"))
 
+        if export_font:
+            ref_doc = await loop.run_in_executor(
+                None, _reference_doc_with_font, ref_doc, export_font, lua_path.parent)
         pandoc_args = [
             pandoc, str(md_path), "--standalone",
             f"--reference-doc={ref_doc}", f"--lua-filter={lua_path}",

@@ -3640,7 +3640,11 @@ def create_app(storage):
 
         path = await export_note(state.storage, state.current_entry,
                                  editor_area.text, export_format,
-                                 state.pdf_engine, notify)
+                                 state.pdf_engine, notify,
+                                 # Chosen in the desktop's Settings; decks
+                                 # never set one.
+                                 export_font=(str(_load_config().get("export_font") or "")
+                                              if _is_desktop() else ""))
         # On a laptop the export is usually wanted straight away -- to
         # read over, or to upload -- so offer to open it or show where it
         # went. Scheduled rather than awaited: the export's own cleanup has
