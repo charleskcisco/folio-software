@@ -164,8 +164,8 @@ function buildLayout() {
     el("button", { class: "icon-btn plain", "aria-label": "Show or hide the sidebar",
       title: `Sidebar (${SIDEBAR_KEY})`, onClick: () => toggleSidebar() }, icon("sidebar")),
     $crumb,
-    el("button", { class: "btn quiet", onClick: openPalette }, icon("search", 14), "Commands",
-      el("kbd", { text: `${MOD}P` })));
+    el("button", { class: "toolbar-cmd", title: `Commands (${MOD}P)`, onClick: openPalette },
+      "Commands", el("span", { class: "shortcut", text: `${MOD}P` })));
   $banner = el("div", { class: "banner", hidden: true });
   $findBar = el("div", { class: "findbar", hidden: true });
   $details = el("section", { class: "details" });

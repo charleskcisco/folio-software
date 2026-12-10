@@ -88,6 +88,13 @@ body.no-sidebar.mac .toolbar { padding-left: 84px; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 13px; }
 .btn.danger { background: var(--danger); color: #fff; }
 .btn:disabled { opacity: 0.55; cursor: default; }
+/* Commands in the toolbar: plain until hovered, like a native toolbar item. */
+.toolbar-cmd {
+  display: inline-flex; align-items: center; gap: 10px; height: 28px; padding: 0 10px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--fg); font: inherit; font-size: 13px;
+}
+.toolbar-cmd:hover { background: var(--sel); }
+.toolbar-cmd .shortcut { color: var(--muted); font-size: 12px; letter-spacing: 0.04em; }
 kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--muted); }
 .link { border: 0; background: transparent; color: var(--accent); padding: 0; font-weight: 500; }
 .banner, .findbar {
