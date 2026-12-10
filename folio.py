@@ -5275,7 +5275,10 @@ def main() -> None:
             except OSError as exc:
                 print(f"Could not create {data_dir}: {exc}", file=sys.stderr)
                 return
-            _save_config({"vault": str(data_dir)})
+            # Added to what is there, not in place of it: settings saved
+            # before a vault was ever chosen are kept.
+            cfg["vault"] = str(data_dir)
+            _save_config(cfg)
 
     # Disable terminal dsusp (^Y) so Ctrl+Y reaches the application.
     #

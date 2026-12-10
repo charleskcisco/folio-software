@@ -27,6 +27,7 @@ tauri-plugin-opener = "2"
 portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tauri-plugin-dialog = "2"
 
 # Raw Objective-C messaging, for the one AppKit property Tauri does not
 # surface (see disable_writing_tools in src/lib.rs).

@@ -166,7 +166,8 @@ pub fn run() {
     install_panic_logger();
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init());
 
     // macOS only: replace the default menu.
     //

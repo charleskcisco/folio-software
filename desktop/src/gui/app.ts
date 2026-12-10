@@ -34,6 +34,9 @@ const S = {
   vault: "",
   tools: {} as Record<string, boolean>,
   keys: {} as Record<string, string>,   // command id -> combination ("" = none)
+  citations: false,                       // off until turned on in Settings
+  bibFile: "",                            // a chosen .bib; "" searches the vault
+  vaultFromEnv: false,
 };
 
 type Doc = {
@@ -722,22 +725,43 @@ function closeFind() { $findBar.hidden = true; editor.focus(); }
 
 // ── Overlays: palette, dialogs ───────────────────────────────────────────
 
+type Layer = { content: HTMLElement; top: boolean; modal: boolean };
+const layers: Layer[] = [];
+
+/** Show a dialog. One opened from another -- a confirmation from Settings
+ *  -- goes on top, and closing it brings back the one beneath. */
 function overlay(content: HTMLElement, opts: { top?: boolean; modal?: boolean } = {}): () => void {
   const o = document.getElementById("overlay")!;
-  o.innerHTML = "";
-  o.className = opts.top ? "top" : "";
-  o.append(content);
-  o.hidden = false;
-  const close = () => { o.hidden = true; o.innerHTML = ""; if (S.view === "editor") editor.focus(); };
-  o.onclick = (e) => { if (e.target === o && !opts.modal) close(); };
-  o.onkeydown = (e) => { if (e.key === "Escape" && !opts.modal) { e.preventDefault(); close(); } };
-  // Take the keyboard, so Escape reaches the overlay and typing can't go
-  // to the note behind it. A dialog that focuses a field or button of its
-  // own (right after this returns) keeps that focus.
-  content.tabIndex = -1;
-  content.focus();
+  const layer: Layer = { content, top: !!opts.top, modal: !!opts.modal };
+  layers.push(layer);
+  const show = (l: Layer) => {
+    o.replaceChildren(l.content);
+    o.className = l.top ? "top" : "";
+    o.hidden = false;
+    // Take the keyboard, so Escape reaches the overlay and typing can't go
+    // to the note behind it. A dialog that focuses a field or button of its
+    // own (right after this returns) keeps that focus.
+    l.content.tabIndex = -1;
+    l.content.focus();
+  };
+  const close = () => {
+    const i = layers.indexOf(layer);
+    if (i < 0) return;                         // already closed
+    layers.splice(i, 1);
+    if (i < layers.length) return;             // it was under another: nothing to redraw
+    if (layers.length) { show(layers[layers.length - 1]); return; }
+    o.hidden = true;
+    o.replaceChildren();
+    if (S.view === "editor") editor.focus();
+  };
+  const closeTop = () => { const t = layers[layers.length - 1]; if (t && !t.modal) closers.get(t)?.(); };
+  closers.set(layer, close);
+  o.onclick = (e) => { if (e.target === o) closeTop(); };
+  o.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); closeTop(); } };
+  show(layer);
   return close;
 }
+const closers = new WeakMap<Layer, () => void>();
 
 type Command = { id: string; label: string; run: () => void; when?: () => boolean };
 
@@ -748,7 +772,7 @@ function commands(): Command[] {
     { id: "export-pdf", label: "Export as PDF", run: () => runExport("pdf") },
     { id: "export-docx", label: "Export as Word document", run: () => runExport("docx") },
     { id: "find", label: "Find and replace", run: openFind },
-    { id: "citation", label: "Insert citation", run: insertCitation },
+    { id: "citation", label: "Insert citation", run: insertCitation, when: () => S.citations },
     { id: "footnote", label: "Insert footnote", run: () => editCommand("edit.footnote").catch(fail) },
     { id: "spell", label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); } },
     { id: "history", label: "Version history", run: () => { S.panel = ""; togglePanel("history"); } },
@@ -1143,6 +1167,94 @@ function settingRow(label: string, control: HTMLElement, note = ""): HTMLElement
     control);
 }
 
+/** Ask for a folder or a .bib file: the platform's own dialog in the app,
+ *  a typed path when running in a browser for development. */
+async function choosePath(kind: "folder" | "bib", title: string, start: string): Promise<string | null> {
+  if ("__TAURI_INTERNALS__" in window) {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const r = await open(kind === "folder"
+      ? { directory: true, title, defaultPath: start || undefined }
+      : { title, defaultPath: start || undefined, filters: [{ name: "BibTeX", extensions: ["bib"] }] });
+    return typeof r === "string" ? r : null;
+  }
+  return prompt(title, "Path", start, "Choose");
+}
+
+/** A location in Settings: where it is, and buttons to change it, show
+ *  it, and -- for a choice that has an automatic default -- go back to
+ *  that. The vault and the .bib file both use it. */
+function pathRow(o: {
+  label: string; path: string; empty: string; note?: string;
+  change?: () => void; changeText?: string; reset?: () => void; resetText?: string;
+}): HTMLElement {
+  const btns = el("div", { class: "row-btns" });
+  if (o.path) btns.append(el("button", { class: "btn quiet small", text: `Show in ${isMac ? "Finder" : "File Explorer"}`,
+    onClick: () => svc.call("files.reveal", { path: o.path }) }));
+  if (o.reset) btns.append(el("button", { class: "btn quiet small", text: o.resetText ?? "Reset", onClick: o.reset }));
+  if (o.change) btns.append(el("button", { class: "btn small", text: o.changeText ?? "Change…", onClick: o.change }));
+  return el("div", { class: "path-setting" },
+    el("div", { class: "setting-label" }, o.label, o.note ? el("div", { class: "muted small", text: o.note }) : ""),
+    el("div", { class: "path-box" },
+      // The marks keep a right-to-left box from moving the path's slashes.
+      el("div", { class: "path-text" + (o.path ? "" : " muted"), title: o.path,
+        text: o.path ? `\u200e${o.path}\u200e` : o.empty }),
+      btns));
+}
+
+function vaultRow(): HTMLElement {
+  return pathRow({
+    label: "Vault", path: S.vault, empty: "",
+    note: S.vaultFromEnv ? "Set by FOLIO_VAULT, which overrides this setting." : "The folder your notes are in. Obsidian can open the same folder.",
+    change: S.vaultFromEnv ? undefined : async () => {
+      const dir = await choosePath("folder", "Choose your vault folder", S.vault);
+      if (!dir || dir === S.vault) return;
+      if (!(await confirmDialog("Open this folder?",
+        `Folio will restart and use “${dir}” as your vault. Your current notes stay where they are.`, "Restart"))) return;
+      await flush();
+      try { await svc.call("config.set", { key: "vault", value: dir }); }
+      catch (e) { fail(e); return; }
+      if ("__TAURI_INTERNALS__" in window) await invoke("app_restart");
+      else toast("Restart the dev bridge to use the new vault.");
+    },
+  });
+}
+
+/** Settings' Citations: a switch, then the .bib file it reads. */
+function citationRows(): HTMLElement {
+  const box = el("div", { class: "citations" });
+  const draw = async () => {
+    box.innerHTML = "";
+    box.append(settingRow("Citations", segmented("Citations", [[true, "On"], [false, "Off"]], S.citations, async (on) => {
+      S.citations = on;
+      await setSetting("citations", on);
+      draw();
+    }), "Insert citations from a Zotero (Better BibTeX) .bib file."));
+    if (!S.citations) return;
+    const found = await svc.call<{ file: string | null; error: string | null; citekeys: string[] }>("bib.list")
+      .catch(() => ({ file: null, error: null, citekeys: [] as string[] }));
+    const n = found.citekeys.length, count = `${n} citation${n === 1 ? "" : "s"}`;
+    const status = S.bibFile
+      ? (found.error === "not_exists" ? "That file is missing." : `${count}.`)
+      : found.file ? `Found in the vault: ${count}.` : "No .bib file in the vault yet. Choose one, or export one from Zotero into the vault.";
+    box.append(pathRow({
+      label: "Bibliography", path: S.bibFile || found.file || "", empty: "None chosen", note: status,
+      changeText: "Choose…",
+      change: async () => {
+        const f = await choosePath("bib", "Choose your .bib file", S.bibFile || found.file || S.vault);
+        if (!f) return;
+        try { await svc.call("config.set", { key: "bib_file", value: f }); }
+        catch (e) { fail(e); return; }
+        S.bibFile = f;
+        draw();
+      },
+      reset: S.bibFile ? async () => { S.bibFile = ""; await setSetting("bib_file", ""); draw(); } : undefined,
+      resetText: "Search the vault",
+    }));
+  };
+  draw();
+  return box;
+}
+
 /** Settings' Hotkeys: each command's combination, which a click records
  *  anew. Escape cancels; Delete or Backspace clears it. */
 function hotkeyRows(): HTMLElement {
@@ -1150,7 +1262,7 @@ function hotkeyRows(): HTMLElement {
   const note = el("p", { class: "muted small", text: "" });
   const draw = () => {
     box.innerHTML = "";
-    for (const c of commands()) {
+    for (const c of commands().filter((c) => !c.when || c.when())) {
       const combo = keyFor(c.id);
       const btn = el("button", { class: "kbd-btn" + (combo ? "" : " unset"),
         text: combo ? formatCombo(combo) : "Not set", "aria-label": `Hotkey for ${c.label}` });
@@ -1237,8 +1349,9 @@ async function openSettings() {
       setSetting("pdf_engine", v);
     })),
     el("h3", { text: "Notes" }),
-    settingRow("Vault", el("button", { class: "btn quiet small", text: `Show in ${isMac ? "Finder" : "File Explorer"}`,
-      onClick: () => svc.call("files.reveal", { path: S.vault }) }), S.vault),
+    vaultRow(),
+    el("h3", { text: "Citations" }),
+    citationRows(),
     el("h3", { text: "Hotkeys" }),
     hotkeyRows(),
     el("h3", { text: "Interface" }),
@@ -1300,12 +1413,15 @@ export async function start() {
   const [info, cfg] = await Promise.all([svc.call("app.info"), svc.call("config.get")]);
   S.frontmatterProps = info.frontmatter;
   S.vault = info.vault;
+  S.vaultFromEnv = !!info.vault_from_env;
   S.tools = info.tools;
   S.autosaveSecs = typeof cfg.autosave_secs === "number" ? cfg.autosave_secs : 30;
   S.spellLang = typeof cfg.spell_lang === "string" ? cfg.spell_lang : "";
   S.spellUnderline = cfg.spell_underline !== false;
   S.pdfEngine = cfg.pdf_engine || "typst";
   S.keys = cfg.keybindings && typeof cfg.keybindings === "object" ? cfg.keybindings : {};
+  S.citations = cfg.citations === true;
+  S.bibFile = typeof cfg.bib_file === "string" ? cfg.bib_file : "";
   applyTheme(cfg.color_scheme);
   window.addEventListener("keydown", onCommandKey, true);
   window.addEventListener("keydown", onKey);

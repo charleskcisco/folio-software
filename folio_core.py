@@ -2216,7 +2216,17 @@ def parse_bib_lightweight(text: str) -> list[BibEntry]:
 
 
 def _find_bib_file(vault_dir: Path) -> Optional[Path]:
-    """Find a .bib file, searching sources/ dirs then recursively."""
+    """Find a .bib file: the one chosen in the desktop's Settings, else
+    the first in the vault's sources/ folder, else anywhere in the vault.
+
+    A chosen file is returned even if it has gone missing, so the picker
+    says so rather than quietly using some other .bib. Decks never set
+    bib_file, so they always search.
+    """
+    chosen = str(_load_config().get("bib_file") or "").strip()
+    if chosen:
+        return Path(chosen).expanduser()
+
     def _valid(p: Path) -> bool:
         return not p.name.startswith("._") and ".Trash" not in p.parts
 

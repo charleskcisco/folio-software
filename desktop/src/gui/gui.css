@@ -193,6 +193,17 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 0; }
 .setting-label { min-width: 0; overflow-wrap: anywhere; }
 .setting .seg, .setting select, .setting .btn { flex: none; }
+.path-setting { display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }
+.path-box {
+  display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--field);
+}
+.path-text {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  direction: rtl; text-align: left; font-size: 12.5px;   /* rtl: elide the start, keep the file name */
+}
+.path-box .row-btns { flex: none; gap: 6px; }
+.citations { display: flex; flex-direction: column; gap: 4px; }
 .hotkeys { display: flex; flex-direction: column; }
 .hotkeys p { margin: 4px 0 0; min-height: 1.2em; }
 .kbd-btn {

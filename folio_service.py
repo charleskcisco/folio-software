@@ -51,8 +51,8 @@ class ServiceError(Exception):
         self.code, self.message, self.data = code, message, data
 
 
-# Settings an interface may read and change, with what each accepts. The
-# vault is read-only here: changing it means restarting the service.
+# Settings an interface may read and change, with what each accepts. A
+# new vault is only read at startup, so an interface restarts after it.
 _SETTINGS = {
     "pdf_engine": lambda v: v in core.PDF_ENGINES,
     "autosave_secs": lambda v: isinstance(v, int) and v >= 0,
@@ -62,6 +62,13 @@ _SETTINGS = {
     # whether the desktop editor underlines misspellings as you type.
     "interface": lambda v: v in ("gui", "terminal"),
     "spell_underline": lambda v: isinstance(v, bool),
+    # Desktop citations: off until a student who uses Zotero turns them
+    # on; bib_file is a chosen .bib ("" searches the vault, as decks do).
+    "citations": lambda v: isinstance(v, bool),
+    "bib_file": lambda v: isinstance(v, str) and (
+        v == "" or (v.lower().endswith(".bib") and os.path.isfile(v))),
+    # Desktop: a new vault takes effect when the app restarts.
+    "vault": lambda v: isinstance(v, str) and os.path.isabs(v) and os.path.isdir(v),
     # Desktop hotkeys: command id -> combination, "" for none.
     "keybindings": lambda v: isinstance(v, dict) and all(
         isinstance(k, str) and isinstance(c, str) and len(c) < 40 for k, c in v.items()),
@@ -115,6 +122,8 @@ class Service:
         return {
             "protocol": PROTOCOL_VERSION,
             "vault": str(self.storage.vault_dir),
+            # FOLIO_VAULT outranks the vault setting, so changing it would do nothing.
+            "vault_from_env": bool(core._env("VAULT")),
             "platform": sys.platform,
             "frontmatter": list(core._FRONTMATTER_PROPS),
             "pdf_engines": list(core.PDF_ENGINES),
@@ -413,7 +422,8 @@ def _default_vault_dir() -> Path:
         return Path(cfg["vault"]).expanduser()
     vault = core._default_vault()
     vault.mkdir(parents=True, exist_ok=True)
-    core._save_config({"vault": str(vault)})
+    cfg["vault"] = str(vault)          # kept alongside any other settings
+    core._save_config(cfg)
     return vault
 
 

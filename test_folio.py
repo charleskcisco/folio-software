@@ -2340,7 +2340,22 @@ def test_service():
             # Refusals.
             assert svc.call("notes.read", path=str(td / "outside.md"))["error"]["code"] == -32003
             assert svc.call("no.such")["error"]["code"] == -32601
-            assert svc.call("config.set", key="vault", value="/")["error"]["code"] == -32003
+            assert svc.call("config.set", key="vault", value=str(td / "missing"))["error"]["code"] == -32003
+            assert svc.call("config.set", key="vault", value="relative/dir")["error"]["code"] == -32003
+            assert svc.call("config.set", key="bib_file", value=str(vault / "nope.md"))["error"]["code"] == -32003
+            assert svc.call("config.set", key="citations", value="yes")["error"]["code"] == -32003
+            # A chosen .bib wins over the vault's own; "" goes back to searching.
+            (vault / "sources").mkdir(exist_ok=True)
+            (vault / "sources" / "vault.bib").write_text("@book{inside2020,\n  title = {In},\n}\n")
+            elsewhere = td / "zotero.bib"
+            elsewhere.write_text("@book{outside1999,\n  title = {Out},\n}\n")
+            assert svc.ok("bib.list")["citekeys"] == ["inside2020"]
+            svc.ok("config.set", key="bib_file", value=str(elsewhere))
+            assert svc.ok("bib.list")["citekeys"] == ["outside1999"]
+            svc.ok("config.set", key="bib_file", value="")
+            assert svc.ok("bib.list")["citekeys"] == ["inside2020"]
+            svc.ok("config.set", key="vault", value=str(td))
+            assert svc.ok("config.get")["vault"] == str(td)
             assert svc.ok("config.set", key="autosave_secs", value=60) == {"autosave_secs": 60}
             # Export, with progress, when the tools are here.
             if detect_pandoc() and detect_typst():
@@ -2868,3 +2883,17 @@ import('{rules.as_uri()}').then(m => {{
     want = [None if c is None else list(c) for c in map(folio_core._list_continuation, lines)]
     assert out["cont"] == want
     assert out["ranks"] == [[folio_core._match_rank(q, n) for n in names] for q in queries]
+
+
+def test_default_vault_keeps_other_settings(tmp_path, monkeypatch):
+    """Choosing the first-run vault adds it to the config; it used to
+    replace the file, losing anything saved before a vault was chosen."""
+    import folio_service
+    monkeypatch.setattr(folio_core, "_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(folio_core, "_default_vault", lambda: tmp_path / "Journal")
+    monkeypatch.delenv("FOLIO_VAULT", raising=False)
+    monkeypatch.delenv("JOURNAL_VAULT", raising=False)
+    folio_core._save_config({"pinned": ["a"], "interface": "gui"})
+    assert folio_service._default_vault_dir() == tmp_path / "Journal"
+    assert folio_core._load_config() == {
+        "pinned": ["a"], "interface": "gui", "vault": str(tmp_path / "Journal")}
