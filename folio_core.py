@@ -2601,12 +2601,12 @@ def parse_bib_details(text: str) -> list:
 
 
 def _find_bib_file(vault_dir: Path) -> Optional[Path]:
-    """Find a .bib file: the one chosen in the desktop's Settings, else
-    the first in the vault's sources/ folder, else anywhere in the vault.
+    """Find a .bib file: the one chosen in Settings (desktop) or Options
+    (deck), else the first in the vault's sources/ folder, else anywhere
+    in the vault.
 
     A chosen file is returned even if it has gone missing, so the picker
-    says so rather than quietly using some other .bib. Decks never set
-    bib_file, so they always search.
+    says so rather than quietly using some other .bib.
     """
     chosen = str(_load_config().get("bib_file") or "").strip()
     if chosen:
@@ -2643,6 +2643,116 @@ def _load_bib_entries(vault_dir: Path) -> tuple[list[BibEntry], Optional[Path], 
         return entries, bib_path, bib_path.stat().st_mtime, ""
     except Exception as exc:
         return [], bib_path, 0.0, str(exc)
+
+
+# ── Citation details, shared by the desktop's picker and the deck's ──
+
+
+def fold_accents(s: str) -> str:
+    """s without accents, for searching: "Abel" finds "Ábel"."""
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", s)
+                   if not unicodedata.combining(c))
+
+
+def _bib_details_cache_path() -> Path:
+    return _config_root("folio") / "bib-details.json"
+
+
+def load_bib_details(bib_path: Path) -> list:
+    """parse_bib_details for a .bib file, kept on disk until the file
+    changes. A full parse of a Zotero library takes seconds on a Pi Zero;
+    reading the saved result back takes a fraction of one."""
+    st = bib_path.stat()
+    stamp = [str(bib_path), st.st_mtime_ns, st.st_size, 1]
+    cache = _bib_details_cache_path()
+    try:
+        saved = json.loads(cache.read_text(encoding="utf-8"))
+        if saved.get("stamp") == stamp and isinstance(saved.get("entries"), list):
+            return saved["entries"]
+    except (OSError, ValueError, AttributeError):
+        pass
+    entries = parse_bib_details(bib_path.read_text(encoding="utf-8-sig", errors="replace"))
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_suffix(".tmp")
+        data = json.dumps({"stamp": stamp, "entries": entries}, ensure_ascii=False)
+        tmp.write_text(data, encoding="utf-8")
+        os.replace(tmp, cache)
+    except OSError:
+        pass                    # only a cache: the next open parses again
+    return entries
+
+
+def citation_history() -> list:
+    """Citekeys inserted most recently, newest first."""
+    h = _load_config().get("citation_history")
+    return [k for k in h if isinstance(k, str)] if isinstance(h, list) else []
+
+
+def record_citation_use(key: str) -> None:
+    """Put a citekey at the front of the recent list (100 kept)."""
+    cfg = _load_config()
+    old = cfg.get("citation_history")
+    old = old if isinstance(old, list) else []
+    cfg["citation_history"] = [key] + [k for k in old if k != key][:99]
+    _save_config(cfg)
+
+
+def in_inline_note(text: str, pos: int) -> bool:
+    """Whether pos is inside an inline footnote, ^[ ... ]."""
+    depth = 0
+    for i in range(pos - 1, -1, -1):
+        c = text[i]
+        if c == "\n" and i > 0 and text[i - 1] == "\n":
+            return False                    # a paragraph break ends it
+        if c == "]":
+            depth += 1
+        elif c == "[":
+            if depth == 0:
+                return i > 0 and text[i - 1] == "^"
+            depth -= 1
+    return False
+
+
+def citation_text(kind: str, key: str, details: Optional[dict], text: str, pos: int) -> str:
+    """What inserting a citation puts at pos: "key" the bare @key; "note"
+    and "short" a full or short Chicago footnote, as an inline note unless
+    pos is already inside one; "bib" a bibliography entry."""
+    if kind == "key" or not details:
+        return f"@{key}"
+    if kind == "bib":
+        return details["bib"]
+    body = details["note" if kind == "note" else "short"]
+    return body if in_inline_note(text, pos) else f"^[{body}]"
+
+
+class NoteTitles:
+    """Each note's frontmatter title, read from the head of its file and
+    kept until the file changes."""
+
+    def __init__(self):
+        self._seen = {}             # path -> (mtime, title)
+
+    def get(self, e: "Entry") -> str:
+        key = str(e.path)
+        hit = self._seen.get(key)
+        if hit and hit[0] == e.modified:
+            return hit[1]
+        title = ""
+        try:
+            with open(_win_long(e.path), "r", encoding="utf-8",
+                      errors="replace", newline="") as f:
+                head = f.read(8192).replace("\r\n", "\n")
+            title = parse_yaml_frontmatter(head).get("title", "").strip()
+        except OSError:
+            pass
+        self._seen[key] = (e.modified, title)
+        return title
+
+    def filter(self, entries: list, query: str) -> list:
+        """fuzzy_filter_entries, matching titles as well as names."""
+        return _ranked(entries, query, lambda e: f"{self.get(e)} {e.name}".strip())
 
 
 def _aspell_argv(*args: str) -> list:

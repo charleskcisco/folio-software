@@ -3012,3 +3012,48 @@ def test_service_note_titles():
             assert svc.call("config.set", key="sidebar_label", value="heading")["error"]["code"] == -32003
         finally:
             svc.close()
+
+
+def test_citation_insertion_and_details_cache():
+    """The pieces the deck's and desktop's citation pickers share."""
+    from folio_core import citation_text, in_inline_note, load_bib_details, NoteTitles
+    d = {"note": "Full note.", "short": "Short.", "bib": "Entry."}
+    assert citation_text("key", "k", d, "", 0) == "@k"
+    assert citation_text("note", "k", None, "", 0) == "@k"       # details not read yet
+    assert citation_text("note", "k", d, "Text ", 5) == "^[Full note.]"
+    assert citation_text("short", "k", d, "x ^[See ", 8) == "Short."  # already in a note
+    assert citation_text("bib", "k", d, "", 0) == "Entry."
+    assert in_inline_note("a ^[b [c] d", 11) and not in_inline_note("a ^[b] c", 8)
+    assert not in_inline_note("^[a\n\nb", 6)
+
+    with _as_home() as td:
+        td = Path(td)
+        bib = td / "lib.bib"
+        bib.write_text("@book{a1, title={Alpha}, author={Ábel, F}, year={2001}, publisher={P}}\n",
+                       encoding="utf-8")
+        first = load_bib_details(bib)
+        assert first[0]["title"] == "Alpha"
+        cache = folio_core._bib_details_cache_path()
+        assert cache.is_file() and str(cache).startswith(str(td))
+        # Read back from the cache, not parsed again.
+        orig = folio_core.parse_bib_details
+        folio_core.parse_bib_details = lambda t: (_ for _ in ()).throw(AssertionError("parsed"))
+        try:
+            assert load_bib_details(bib) == first
+        finally:
+            folio_core.parse_bib_details = orig
+        # A changed file is parsed again.
+        bib.write_text("@book{b2, title={Beta}, year={2002}}\n", encoding="utf-8")
+        os.utime(bib, ns=(1, 1))
+        assert [e["key"] for e in load_bib_details(bib)] == ["b2"]
+
+        v = td / "v"
+        v.mkdir()
+        (v / "one.md").write_text("---\ntitle: 'Of Other Things'\n---\nx\n", encoding="utf-8")
+        (v / "two.md").write_text("plain\n", encoding="utf-8")
+        storage = folio_core.VaultStorage(v)
+        entries = storage.list_entries()
+        t = NoteTitles()
+        assert {e.name: t.get(e) for e in entries} == {"one": "Of Other Things", "two": ""}
+        assert [e.name for e in t.filter(entries, "other")] == ["one"]
+        assert [e.name for e in t.filter(entries, "two")] == ["two"]

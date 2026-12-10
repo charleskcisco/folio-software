@@ -79,7 +79,8 @@ from folio_core import (  # noqa: F401  -- re-exported for the app and its tests
     _typst_flag_cache, _typst_font_args, _TYPST_SPACINGS, _typst_str,
     _typst_supports, _typst_wrapper, VaultStorage, _WIN_LONG, _win_long,
     _win_long_str, _win_plain, _win_plain_str, _WIN_PREFIX, _word_count,
-    _wrap_bibliography,
+    _wrap_bibliography, citation_history, citation_text, fold_accents,
+    load_bib_details, NoteTitles, record_citation_use,
 )
 
 
@@ -767,6 +768,12 @@ class SelectableList:
         style = "class:select-list.selected" if i == self.selected_index else ""
         left = f"  {item[1]}"
         if right and width:
+            room = width - len(right) - 2
+            if get_cwidth(left) > room and room > 4:
+                # Too long for the row: shorten the name, not the date.
+                while left and get_cwidth(left) > room - 1:
+                    left = left[:-1]
+                left += "\u2026"
             pad = max(2, width - get_cwidth(left) - len(right))
             return style, f"{left}{' ' * pad}{right}"
         if right:
@@ -829,6 +836,9 @@ class AppState:
         self.system_clip_synced = True
         # Options (persisted in config.json)
         self.show_folders = False
+        self.list_titles = False   # list notes by frontmatter title
+        self.note_titles = NoteTitles()
+        self.bib_details = None    # ((path, mtime_ns), task) for the picker
         self.color_scheme = "dark"
         self.style = None  # active PtStyle, swapped live via DynamicStyle
         self.editor_width = 0      # 0 = full width
@@ -1217,7 +1227,7 @@ class InputDialog:
     """Text input dialog (new entry, rename)."""
 
     def __init__(self, title="", label_text="", initial="", ok_text="OK",
-                 password=False):
+                 password=False, allow_empty=False):
         self.future = asyncio.Future()
         self.text_area = TextArea(
             text=initial, multiline=False, width=D(preferred=40),
@@ -1232,7 +1242,9 @@ class InputDialog:
             # significant (WPA allows it).
             val = self.text_area.text if password else self.text_area.text.strip()
             if not self.future.done():
-                self.future.set_result(val if val else None)
+                # None is Cancel; allow_empty lets a blank answer mean
+                # something (clearing a setting).
+                self.future.set_result(val if val or allow_empty else None)
 
         self.text_area.buffer.accept_handler = accept
         ok_btn = Button(text=ok_text, handler=accept)
@@ -1884,12 +1896,26 @@ class PrinterPickerDialog:
 
 
 class CitePickerDialog:
-    """Fuzzy-search .bib entries and pick one to insert as @citekey."""
+    """Search the .bib and pick a citation.
 
-    def __init__(self, bib_entries):
+    Opens at once with the citekeys, which are quick to read; titles,
+    authors and years fill in when details_task -- the full parse, slow on
+    a Pi Zero the first time and saved afterwards -- finishes. The result
+    is (kind, citekey): kind "key" inserts @key, "note" and "short" a full
+    or short Chicago footnote, "bib" a bibliography entry.
+    """
+
+    HINT = " \u21b5 @key   ^F footnote   ^T short note   ^B bibliography"
+
+    def __init__(self, bib_entries, details_task=None, recent=()):
         self.future = asyncio.Future()
-        self.all_entries = bib_entries
-        self.filtered = list(bib_entries)
+        rank = {k: i for i, k in enumerate(recent)}
+        keys = [e.citekey for e in bib_entries]
+        # Recently used first, then the file's order.
+        self.keys = sorted(keys, key=lambda k: rank.get(k, len(rank)))
+        self.details = {}
+        self.loading = details_task is not None and not details_task.done()
+        self.filtered = list(self.keys)
         self.search_buf = Buffer(multiline=False)
         self.search_buf.on_text_changed += self._on_search_changed
         search_kb = KeyBindings()
@@ -1904,11 +1930,17 @@ class CitePickerDialog:
 
         @search_kb.add("enter")
         def _enter(event):
-            if self.filtered:
-                idx = min(self.results.selected_index, len(self.filtered) - 1)
-                e = self.filtered[idx]
-                if not self.future.done():
-                    self.future.set_result(f"@{e.citekey}")
+            self._choose("key")
+
+        self.results = SelectableList(on_select=lambda key: self._choose("key", key))
+
+        @self.results._kb.add("escape", eager=True)
+        def _escape_list(event):
+            self.cancel()
+
+        for kb_ in (search_kb, self.results._kb):
+            for key, kind in (("c-f", "note"), ("c-t", "short"), ("c-b", "bib")):
+                kb_.add(key, eager=True)(lambda event, kind=kind: self._choose(kind))
 
         self.search_control = BufferControl(
             buffer=self.search_buf, key_bindings=search_kb,
@@ -1916,35 +1948,70 @@ class CitePickerDialog:
         self.search_window = Window(
             content=self.search_control, height=1, style="class:input",
         )
-        self.results = SelectableList(on_select=self._on_select)
-        @self.results._kb.add("escape", eager=True)
-        def _escape_list(event):
-            self.cancel()
+        hint = Window(FormattedTextControl(lambda: [(
+            "class:form-label",
+            " Reading titles\u2026" if self.loading else self.HINT)]), height=1)
 
         self._update_results("")
         self.dialog = Dialog(
             title="Insert Citation",
-            body=HSplit([self.search_window, self.results], padding=0),
+            body=HSplit([self.search_window, self.results, hint], padding=0),
             buttons=[Button(text="Cancel", handler=self.cancel)],
             modal=True,
-            width=D(preferred=80, max=100),
+            width=D(preferred=110, max=140),
         )
+        if details_task is not None:
+            if details_task.done():
+                self._details_ready(details_task)
+            else:
+                details_task.add_done_callback(self._details_ready)
+
+    def _details_ready(self, task):
+        self.loading = False
+        if not task.cancelled() and task.exception() is None:
+            self.details = {d["key"]: d for d in task.result()}
+            # What each entry is searched by: key, title, authors, year.
+            self._haystack = {k: fold_accents(
+                f"{k} {d['title']} {d['authors']} {d['year']}")
+                for k, d in self.details.items()}
+        self._update_results(self.search_buf.text, keep=True)
+        try:
+            get_app().invalidate()
+        except Exception:
+            pass
 
     def _on_search_changed(self, buf):
         self._update_results(buf.text)
 
-    def _update_results(self, query):
-        self.filtered = fuzzy_filter(self.all_entries, query)
-        items = [(e.citekey, e.citekey) for e in self.filtered]
-        self.results.set_items(items)
-        self.results.selected_index = 0
+    def _row(self, key):
+        d = self.details.get(key)
+        if not d:
+            return (key, f"@{key}")
+        who = d["authors"].split(",")[0].split(" and ")[0].strip()
+        right = " ".join(x for x in (who, d["year"]) if x)
+        return (key, f"@{key}  {d['title']}", right)
 
-    def _on_select(self, citekey):
-        for e in self.filtered:
-            if e.citekey == citekey:
-                if not self.future.done():
-                    self.future.set_result(f"@{e.citekey}")
+    def _update_results(self, query, keep=False):
+        if self.details:
+            hay = self._haystack
+            self.filtered = _ranked(self.keys, fold_accents(query),
+                                    lambda k: hay.get(k, k))
+        else:
+            self.filtered = _ranked(self.keys, query, lambda k: k)
+        sel = self.results.selected_index if keep else 0
+        self.results.set_items([self._row(k) for k in self.filtered])
+        self.results.selected_index = min(sel, max(0, len(self.filtered) - 1))
+
+    def _choose(self, kind, key=None):
+        if key is None:
+            if not self.filtered:
                 return
+            key = self.filtered[min(self.results.selected_index,
+                                    len(self.filtered) - 1)]
+        if kind != "key" and key not in self.details:
+            return              # still reading; the hint says so
+        if not self.future.done():
+            self.future.set_result((kind, key))
 
     def cancel(self):
         if not self.future.done():
@@ -2573,6 +2640,7 @@ def create_app(storage):
     cfg = _load_config()
     state.pinned_paths = set(cfg.get("pinned", []))
     state.show_folders = bool(cfg.get("show_folders", False))
+    state.list_titles = cfg.get("sidebar_label") == "title"
     scheme = cfg.get("color_scheme", "dark")
     state.color_scheme = scheme if scheme in COLOR_SCHEMES else "dark"
     state.style = PtStyle.from_dict(COLOR_SCHEMES[state.color_scheme])
@@ -2835,12 +2903,17 @@ def create_app(storage):
 
     entry_list.on_navigate = update_preview
 
+    def _filter_entries(query):
+        if state.list_titles:
+            return state.note_titles.filter(state.entries, query)
+        return fuzzy_filter_entries(state.entries, query)
+
     def _render_entries(query=""):
         # Render the list from the cached state.entries -- no disk scan.
         # (state.entries is kept mtime-sorted so an updated note re-sorts.)
         _preview_cache["path"] = None
         state.entries.sort(key=lambda e: e.modified, reverse=True)
-        filtered = fuzzy_filter_entries(state.entries, query)
+        filtered = _filter_entries(query)
         if not state.entries:
             entry_list.set_items([
                 ("__empty__", "No entries yet \u2014 press n to create one.")])
@@ -2862,6 +2935,8 @@ def create_app(storage):
                 # name. Everything keys off the full path, so pin/rename/
                 # delete/open are unaffected.
                 name_part = e.name if state.show_folders else Path(e.name).name
+                if state.list_titles:
+                    name_part = state.note_titles.get(e) or name_part
                 items.append((str(e.path), f"{pin}{name_part}", mod))
             entry_list.set_items(items)
 
@@ -4165,6 +4240,10 @@ def create_app(storage):
             ("vault", f"Directory: {state.storage.vault_dir}"),
             ("folders",
              f"Show folder names: {'on' if state.show_folders else 'off'}"),
+            ("titles",
+             f"List notes by: {'title' if state.list_titles else 'file name'}"),
+            ("bib", "Bibliography: " + (Path(_load_config().get("bib_file") or "").name
+                                        or "found in the directory")),
         ]
         # The preview pane does nothing on a narrow display (list-only
         # layout), so only offer it where it has an effect.
@@ -4212,6 +4291,37 @@ def create_app(storage):
                     _save_config(cfg)
                     _render_entries(entry_search.text)
                     update_preview()
+                elif choice == "titles":
+                    # Titles come from each note's frontmatter; a note
+                    # without one keeps its file name. Reading them the
+                    # first time takes about a second on a Pi Zero.
+                    state.list_titles = not state.list_titles
+                    cfg = _load_config()
+                    cfg["sidebar_label"] = "title" if state.list_titles else "name"
+                    _save_config(cfg)
+                    _render_entries(entry_search.text)
+                    update_preview()
+                elif choice == "bib":
+                    cur = _load_config().get("bib_file") or ""
+                    d = InputDialog(
+                        title="Bibliography",
+                        label_text="Path to a .bib file (blank: find one in the directory):",
+                        initial=cur, ok_text="Save", allow_empty=True)
+                    val = await show_dialog_as_float(state, d)
+                    if val is None:
+                        continue
+                    p = Path(val).expanduser() if val else None
+                    if p and (p.suffix.lower() != ".bib" or not p.is_file()):
+                        show_notification(state, "Not a .bib file \u2014 bibliography unchanged.")
+                        continue
+                    cfg = _load_config()
+                    if p:
+                        cfg["bib_file"] = str(p.resolve())
+                    else:
+                        cfg.pop("bib_file", None)
+                    _save_config(cfg)
+                    # Read again on the next citation.
+                    state.bib_path, state.bib_entries, state.bib_details = None, [], None
                 elif choice == "preview":
                     state.show_preview = not state.show_preview
                     cfg = _load_config()
@@ -4497,7 +4607,7 @@ def create_app(storage):
 
     @kb.add("enter", filter=search_focused)
     def _(event):
-        filtered = fuzzy_filter_entries(state.entries, entry_search.text)
+        filtered = _filter_entries(entry_search.text)
         if filtered:
             open_entry(str(filtered[0].path))
 
@@ -4719,8 +4829,26 @@ def create_app(storage):
         state.find_panel._rebuild_matches()
         state.find_panel._move(-1)
 
-    @kb.add("c-r", filter=editor_focused)
-    def _(event):
+    def _bib_details_task():
+        """The full parse of the .bib for the picker's titles: started on
+        first use, in a thread, and reused until the file changes."""
+        p = state.bib_path
+        try:
+            stamp = (str(p), p.stat().st_mtime_ns) if p else None
+        except OSError:
+            stamp = None
+        if stamp is None:
+            return None
+        if state.bib_details and state.bib_details[0] == stamp:
+            t = state.bib_details[1]
+            if not t.done() or (not t.cancelled() and t.exception() is None):
+                return t
+        t = asyncio.ensure_future(asyncio.get_running_loop().run_in_executor(
+            None, load_bib_details, p))
+        state.bib_details = (stamp, t)
+        return t
+
+    async def _insert_citation():
         _refresh_bib_cache()
         if not state.bib_entries:
             if state.bib_error == "no_file":
@@ -4732,14 +4860,23 @@ def create_app(storage):
             else:
                 show_notification(state, "No .bib file found.")
             return
+        dlg = CitePickerDialog(state.bib_entries, _bib_details_task(),
+                               citation_history())
+        res = await show_dialog_as_float(state, dlg)
+        if not res:
+            return
+        kind, key = res
+        buf = editor_area.buffer
+        buf.insert_text(citation_text(kind, key, dlg.details.get(key),
+                                      buf.text, buf.cursor_position))
+        try:
+            record_citation_use(key)
+        except OSError:
+            pass
 
-        async def _do():
-            dlg = CitePickerDialog(state.bib_entries)
-            citekey = await show_dialog_as_float(state, dlg)
-            if citekey:
-                editor_area.buffer.insert_text(citekey)
-
-        asyncio.ensure_future(_do())
+    @kb.add("c-r", filter=editor_focused)
+    def _(event):
+        asyncio.ensure_future(_insert_citation())
 
     @kb.add("c-p", filter=no_float)
     def _(event):
@@ -4753,19 +4890,7 @@ def create_app(storage):
                         await run_export(fmt)
 
                 async def cmd_cite():
-                    _refresh_bib_cache()
-                    if not state.bib_entries:
-                        if state.bib_error == "no_file":
-                            show_notification(state, f"No .bib file found in {storage.vault_dir}")
-                        elif state.bib_error:
-                            show_notification(state, f".bib error: {state.bib_error[:60]}")
-                        else:
-                            show_notification(state, "No .bib file found.")
-                        return
-                    dlg = CitePickerDialog(state.bib_entries)
-                    ck = await show_dialog_as_float(state, dlg)
-                    if ck:
-                        editor_area.buffer.insert_text(ck)
+                    await _insert_citation()
 
                 def cmd_find():
                     if not state.show_find_panel or not state.find_panel:

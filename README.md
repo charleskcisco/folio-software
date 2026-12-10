@@ -93,6 +93,8 @@ The next two features are related. First, ctrl+n offers a quick and frictionless
 ### Search for and insert citekey (ctrl+r)—this will revolutionize your academic writing once you figure out how to implement it. Even if you don't like Folio, you should get this into your workflow.
 Ctrl+r will open a pop-up from which you can fuzzy search your .bib file in `~/Documents/sources/` (exported from a robust Zotero library, I'm guessing, you studious guy or gal, you) and insert a citekey at your cursor. That plus pandoc's --citeproc flag (more on that below) revolutionized citation workflow for me. You have got to try it.
 
+Each entry shows its title, first author and year (read in the background the first time you open the picker, then saved, so later opens are instant), and the ones you used most recently come first. Search by key, title, author or year; accents don't matter. Enter inserts `@citekey`; ctrl+f inserts a full Chicago (18th edition) footnote, ctrl+t a short footnote, and ctrl+b a bibliography entry. To use a .bib somewhere other than your notes folder, set it under Options → Bibliography.
+
 <img width="1280" height="400" alt="screenshot_20260228_143822" src="https://github.com/user-attachments/assets/452e05be-51fa-4e33-9870-6b809e54eaf7" />
 
 <img width="1280" height="400" alt="screenshot_20260228_143827" src="https://github.com/user-attachments/assets/97c25cf4-6549-46ba-9595-c2b6eb59428b" />
@@ -175,7 +177,7 @@ This functionality mirrors two Obsidian plugins that I designed for my own perso
 | Ctrl+I   | Italic                               |
 | Ctrl+N   | Insert blank footnote (`^[]`)        |
 | Ctrl+P   | Command palette                      |
-| Ctrl+R   | Insert citation (@citekey from .bib) |
+| Ctrl+R   | Insert citation (@citekey, or ctrl+f / ctrl+t / ctrl+b for a footnote, short note or bibliography entry) |
 | Ctrl+S   | Save                                 |
 | Ctrl+W   | Toggle word/paragraph count          |
 | Ctrl+Y   | Redo                                 |

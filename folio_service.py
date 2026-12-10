@@ -86,7 +86,7 @@ class Service:
         self._config_lock = threading.Lock()
         self._bib_cache = None          # ((path, mtime_ns), parsed entries)
         self._export_fonts = None       # typst's font families, asked once
-        self._titles = {}               # path -> (mtime, frontmatter title)
+        self._titles = core.NoteTitles()
 
     # ── helpers ──
 
@@ -141,24 +141,6 @@ class Service:
 
     # ── notes ──
 
-    def _title(self, e: core.Entry) -> str:
-        """A note's frontmatter title, or "". Read from the file's head and
-        remembered until the file changes."""
-        key = str(e.path)
-        hit = self._titles.get(key)
-        if hit and hit[0] == e.modified:
-            return hit[1]
-        title = ""
-        try:
-            with open(core._win_long(e.path), "r", encoding="utf-8",
-                      errors="replace", newline="") as f:
-                head = f.read(8192).replace("\r\n", "\n")
-            title = core.parse_yaml_frontmatter(head).get("title", "").strip()
-        except OSError:
-            pass
-        self._titles[key] = (e.modified, title)
-        return title
-
     async def notes_list(self, query: str = "", titles: bool = False):
         """The notes, best match first. With titles, each carries its
         frontmatter title too, and searching matches the title as well."""
@@ -166,10 +148,7 @@ class Service:
             entries = self.storage.list_entries()
             if not titles:
                 return [(e, None) for e in core.fuzzy_filter_entries(entries, query or "")]
-            named = {str(e.path): self._title(e) for e in entries}
-            ranked = core._ranked(entries, query or "",
-                                  lambda e: f"{named[str(e.path)]} {e.name}".strip())
-            return [(e, named[str(e.path)]) for e in ranked]
+            return [(e, self._titles.get(e)) for e in self._titles.filter(entries, query or "")]
         pinned = self._pinned()
         out = []
         for e, title in await asyncio.to_thread(run):
@@ -360,7 +339,7 @@ class Service:
                 entries = self._bib_cache[1]
             else:
                 try:
-                    entries = core.parse_bib_details(p.read_text(encoding="utf-8-sig", errors="replace"))
+                    entries = core.load_bib_details(p)
                 except Exception as exc:     # a .bib this parser can't read
                     return p, str(exc), []
                 self._bib_cache = (stamp, entries)
@@ -373,11 +352,7 @@ class Service:
     async def bib_used(self, key):
         """Put a citekey at the front of the recent list (100 kept)."""
         with self._config_lock:
-            cfg = core._load_config()
-            old = cfg.get("citation_history")
-            old = old if isinstance(old, list) else []
-            cfg["citation_history"] = [key] + [k for k in old if k != key][:99]
-            core._save_config(cfg)
+            core.record_citation_use(key)
         return {"ok": True}
 
     async def bib_list(self):
