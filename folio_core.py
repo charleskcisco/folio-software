@@ -2215,6 +2215,344 @@ def parse_bib_lightweight(text: str) -> list[BibEntry]:
     return entries
 
 
+# ── .bib details and Chicago citations (the desktop's citation picker) ──
+#
+# The deck reads only citekeys (parse_bib_lightweight): a full parse of an
+# 800-entry Zotero library is wasted work on a Pi Zero for a list that
+# shows keys. The desktop shows titles, authors and years, and inserts
+# notes and bibliography entries in the Chicago notes-bibliography style.
+
+_TEX_ACCENTS = {"'": "\u0301", "`": "\u0300", "^": "\u0302", '"': "\u0308", "~": "\u0303",
+                "=": "\u0304", ".": "\u0307", "u": "\u0306", "v": "\u030c", "H": "\u030b",
+                "c": "\u0327", "k": "\u0328", "r": "\u030a"}
+_TEX_SYMBOLS = {"ss": "ß", "ae": "æ", "AE": "Æ", "oe": "œ", "OE": "Œ", "o": "ø", "O": "Ø",
+                "aa": "å", "AA": "Å", "l": "ł", "L": "Ł", "i": "ı", "j": "ȷ"}
+
+
+def _tex_to_text(s: str) -> str:
+    """BibTeX field text as plain Unicode: accents composed, case-
+    protecting braces and formatting commands dropped."""
+    import unicodedata
+
+    def accent(m):
+        base = m.group(2) or m.group(3) or ""
+        base = _TEX_SYMBOLS.get(base, base)
+        return unicodedata.normalize("NFC", base + _TEX_ACCENTS[m.group(1)]) if base else ""
+    s = re.sub(r"\\(?:emph|textit|textbf|textsc|textrm|textsf|texttt|mkbibquote|enquote|url)(?![A-Za-z])\s*", "", s)
+    # \'e, \"{o}; a letter command (\c, \v) needs a brace or space after it.
+    s = re.sub(r"\\(['`^\"~=.])\s*(?:\{\\?([A-Za-z]{1,2})\}|\\?([A-Za-z]))", accent, s)
+    s = re.sub(r"\\([uvHckr])(?:\s*\{\\?([A-Za-z]{1,2})\}|\s+\\?([A-Za-z]))", accent, s)
+    s = re.sub(r"\\(ss|ae|AE|oe|OE|aa|AA|o|O|l|L|i|j)(?![A-Za-z])\s*", lambda m: _TEX_SYMBOLS[m.group(1)], s)
+    s = s.replace("\\&", "&").replace("\\%", "%").replace("\\$", "$").replace("\\_", "_").replace("\\#", "#")
+    s = re.sub(r"\\[A-Za-z]+\s*", "", s)
+    s = s.replace("{", "").replace("}", "").replace("~", "\u00a0")
+    s = s.replace("---", "\u2014").replace("--", "\u2013").replace("``", "\u201c").replace("''", "\u201d")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _bib_entry_fields(body: str) -> dict:
+    """{field: raw value, braces and all} for one entry's source."""
+    fields = {}
+    m = re.match(r"@\s*[A-Za-z]+\s*[{(]\s*[^,\s}]*\s*,?", body)
+    i = m.end() if m else 0
+    n = len(body)
+    while i < n:
+        fm = re.compile(r"[\s,]*([A-Za-z][\w:.+-]*)\s*=\s*").match(body, i)
+        if not fm:
+            break
+        name, j = fm.group(1).lower(), fm.end()
+        parts = []
+        while True:                       # value # value # ...
+            end = _bib_value_end(body, j)
+            if end is None:
+                return fields
+            v = body[j:end].strip()
+            if v[:1] in "{\"" and len(v) >= 2:
+                v = v[1:-1]
+            parts.append(v)
+            k = end
+            while k < n and body[k] in " \t\r\n":
+                k += 1
+            if k < n and body[k] == "#":
+                j = k + 1
+                while j < n and body[j] in " \t\r\n":
+                    j += 1
+                continue
+            break
+        fields.setdefault(name, "".join(parts))
+        i = end
+    return fields
+
+
+def _bib_names(raw: str) -> list:
+    """[(first, last)] from a BibTeX name list. A braced name -- {World
+    Health Organization} -- is one corporate name, kept whole as last."""
+    names, depth, cur, i = [], 0, "", 0
+    while i < len(raw):
+        c = raw[i]
+        depth += c == "{"
+        depth -= c == "}"
+        if depth == 0 and re.match(r"\s+and\s+", raw[i:], re.I) and cur.strip():
+            names.append(cur)
+            cur = ""
+            i += re.match(r"\s+and\s+", raw[i:], re.I).end()
+            continue
+        cur += c
+        i += 1
+    if cur.strip():
+        names.append(cur)
+    out = []
+    for nm in names:
+        nm = nm.strip()
+        if nm.startswith("{") and nm.endswith("}") and "," not in nm:
+            out.append(("", _tex_to_text(nm)))
+        elif "," in nm:
+            parts = [p.strip() for p in nm.split(",")]
+            out.append((_tex_to_text(parts[-1]), _tex_to_text(parts[0])))
+        else:
+            words = _tex_to_text(nm).split(" ")
+            out.append((" ".join(words[:-1]), words[-1]))
+    return [(f, l) for f, l in out if l or f]
+
+
+def _full(n):
+    return f"{n[0]} {n[1]}".strip()
+
+
+def _inverted(n):
+    return f"{n[1]}, {n[0]}" if n[0] else n[1]
+
+
+def _join_list(items):
+    if len(items) < 3:
+        return " and ".join(items)
+    return ", ".join(items[:-1]) + ", and " + items[-1]
+
+
+def _note_names(names, et_al_from=4):
+    if len(names) >= et_al_from:
+        return _full(names[0]) + " et al."
+    return _join_list([_full(n) for n in names])
+
+
+def _short_names(names):
+    if len(names) >= 4:
+        return names[0][1] + " et al."
+    return _join_list([n[1] for n in names])
+
+
+def _bib_names_text(names):
+    """Last, First, First Last, and First Last -- the first name inverted."""
+    if not names:
+        return ""
+    first = _inverted(names[0])
+    if len(names) == 1:
+        return first
+    rest = [_full(n) for n in names[1:]]
+    return first + ", " + "".join(r + ", " for r in rest[:-1]) + "and " + rest[-1]
+
+
+def _ordinal_edition(ed: str) -> str:
+    if ed.isdigit():
+        n = int(ed)
+        suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+        return f"{n}{suffix} ed."
+    return ed if ed.lower().endswith("ed.") else f"{ed} ed."
+
+
+def _quoted(title: str, punct: str) -> str:
+    """“Title,” -- the punctuation inside, unless the title ends in its own."""
+    return f"\u201c{title}\u201d" if title[-1:] in "?!" else f"\u201c{title}{punct}\u201d"
+
+
+def _italic(title: str) -> str:
+    return f"*{title}*" if title else ""
+
+
+def _end(s: str) -> str:
+    """Finish with one period, not two."""
+    s = s.rstrip()
+    return s if s.endswith((".", "?", "!", ".\u201d", "?\u201d", "!\u201d", "?*", "!*")) else s + "."
+
+
+def _short_title(e: dict) -> str:
+    if e.get("shorttitle"):
+        return e["shorttitle"]
+    t = re.split(r"[:?!]\s", e["title"] + " ", maxsplit=1)[0].strip()
+    words = t.split(" ")
+    return " ".join(words[:4]) if len(words) > 5 else t
+
+
+_ARTICLE_TYPES = {"article"}
+_PART_TYPES = {"incollection", "inbook", "inproceedings", "conference"}
+_THESIS_TYPES = {"thesis", "phdthesis", "mastersthesis"}
+
+
+def _thesis_kind(e, capital):
+    """PhD diss., Master’s thesis or Thesis; lower case inside a note."""
+    kind = {"phdthesis": "PhD diss.", "mastersthesis": "Master\u2019s thesis"}.get(e["type"], "")
+    if not kind:
+        t = (e.get("thesistype") or "").lower()
+        kind = ("PhD diss." if "phd" in t or "doctor" in t
+                else "Master\u2019s thesis" if "master" in t else "Thesis")
+    if not capital and not kind.startswith("PhD"):
+        kind = kind[0].lower() + kind[1:]
+    return kind
+
+
+def _pub(e) -> str:
+    """Place: Publisher, Year -- whichever of them there are."""
+    place, pub = e.get("address", ""), e.get("publisher", "")
+    head = f"{place}: {pub}" if place and pub else place or pub
+    return ", ".join(x for x in (head, e.get("year", "")) if x)
+
+
+def chicago_note(e: dict) -> str:
+    """A full first note, CMOS 17 notes-bibliography."""
+    who = _note_names(e["authors"])
+    eds = e["editors"]
+    if not who and eds and e["type"] not in _PART_TYPES:
+        who = _note_names(eds) + (", eds." if len(eds) > 1 else ", ed.")
+    lead = f"{who}, " if who else ""
+    t = e["title"]
+    if e["type"] in _ARTICLE_TYPES:
+        s = lead + _quoted(t, ",")
+        if e.get("journal"):
+            s += f" {_italic(e['journal'])}"
+            if e.get("volume"):
+                s += f" {e['volume']}"
+            if e.get("number"):
+                s += f", no. {e['number']}"
+            if e.get("year"):
+                s += f" ({e['year']})"
+            if e.get("pages"):
+                s += f": {e['pages']}"
+        elif e.get("year"):
+            s += f" {e['year']}"
+        return _end(s)
+    if e["type"] in _PART_TYPES:
+        s = lead + _quoted(t, ",")
+        if e.get("booktitle"):
+            s += f" in {_italic(e['booktitle'])}"
+            if eds:
+                s += f", ed. {_note_names(eds)}"
+        if _pub(e):
+            s += f" ({_pub(e)})"
+        if e.get("pages"):
+            s += f", {e['pages']}"
+        return _end(s)
+    if e["type"] in _THESIS_TYPES:
+        inst = e.get("school") or e.get("institution") or e.get("publisher", "")
+        bits = ", ".join(x for x in (_thesis_kind(e, False), inst, e.get("year", "")) if x)
+        return _end(lead + f"\u201c{t}\u201d ({bits})")
+    s = lead + _italic(t)
+    if e.get("edition"):
+        s += f", {_ordinal_edition(e['edition'])}"
+    if _pub(e):
+        s += f" ({_pub(e)})"
+    if e.get("url") and not e.get("publisher"):
+        s += f", {e['url']}"
+    return _end(s)
+
+
+def chicago_short_note(e: dict) -> str:
+    """A shortened note: Last, *Short Title*."""
+    names = e["authors"] or e["editors"]
+    lead = f"{_short_names(names)}, " if names else ""
+    st = _short_title(e)
+    if e["type"] in _ARTICLE_TYPES | _PART_TYPES | _THESIS_TYPES:
+        return lead + _quoted(st, ".")
+    return _end(lead + _italic(st))
+
+
+def chicago_bibliography(e: dict) -> str:
+    """A bibliography entry, CMOS 17 notes-bibliography."""
+    names = e["authors"]
+    eds = e["editors"]
+    if names:
+        lead = _end(_bib_names_text(names)) + " "
+    elif eds and e["type"] not in _PART_TYPES:
+        lead = _bib_names_text(eds) + (", eds. " if len(eds) > 1 else ", ed. ")
+    else:
+        lead = ""
+    t = e["title"]
+    doi = f" https://doi.org/{e['doi']}." if e.get("doi") else (f" {e['url']}." if e.get("url") else "")
+    if e["type"] in _ARTICLE_TYPES:
+        s = lead + _quoted(t, ".")
+        if e.get("journal"):
+            s += f" {_italic(e['journal'])}"
+            if e.get("volume"):
+                s += f" {e['volume']}"
+            if e.get("number"):
+                s += f", no. {e['number']}"
+            if e.get("year"):
+                s += f" ({e['year']})"
+            if e.get("pages"):
+                s += f": {e['pages']}"
+            s = _end(s)
+        return s + doi
+    if e["type"] in _PART_TYPES:
+        s = lead + _quoted(t, ".")
+        if e.get("booktitle"):
+            s += f" In {_italic(e['booktitle'])}"
+            if eds:
+                s += f", edited by {_join_list([_full(n) for n in eds])}"
+            if e.get("pages"):
+                s += f", {e['pages']}"
+            s = _end(s)
+        if _pub(e):
+            s += f" {_end(_pub(e))}"
+        return s
+    if e["type"] in _THESIS_TYPES:
+        inst = e.get("school") or e.get("institution") or e.get("publisher", "")
+        return lead + _quoted(t, ".") + " " + _end(", ".join(
+            x for x in (_thesis_kind(e, True), inst, e.get("year", "")) if x))
+    s = lead + _end(_italic(t))
+    if e.get("edition"):
+        s += f" {_ordinal_edition(e['edition'])}"
+    if _pub(e):
+        s += f" {_end(_pub(e))}"
+    return s + (doi if not e.get("publisher") else "")
+
+
+def parse_bib_details(text: str) -> list:
+    """Every entry of a .bib with what the desktop's picker shows and
+    inserts: {key, type, title, authors, year, note, short, bib}."""
+    out = []
+    for kind, key, body in _bib_blocks(text):
+        if not key or kind in _BIB_GLOBALS or kind == "comment":
+            continue
+        f = _bib_entry_fields(body)
+        clean = {k: _tex_to_text(v) for k, v in f.items() if k not in ("author", "editor", "url", "doi")}
+        for k in ("url", "doi"):          # ~ and -- are literal in an address
+            if k in f:
+                clean[k] = re.sub(r"\\([_%#&~$])", r"\1", f[k]).replace("{", "").replace("}", "").strip()
+        year = clean.get("year") or ""
+        if not re.fullmatch(r"\d{4}", year):
+            ym = re.search(r"\d{4}", year or clean.get("date", ""))
+            year = ym.group(0) if ym else ""
+        e = {
+            "type": kind, "title": clean.get("title", "").rstrip("."),
+            "authors": _bib_names(f.get("author", "")), "editors": _bib_names(f.get("editor", "")),
+            "year": year,
+            "journal": clean.get("journal") or clean.get("journaltitle", ""),
+            "booktitle": clean.get("booktitle", ""), "publisher": clean.get("publisher", ""),
+            "address": clean.get("address") or clean.get("location", ""),
+            "volume": clean.get("volume", ""), "number": clean.get("number") or clean.get("issue", ""),
+            "pages": re.sub(r"\s*(?:\u2013|-)+\s*", "\u2013", clean.get("pages", "")),
+            "edition": clean.get("edition", ""), "url": clean.get("url", ""), "doi": clean.get("doi", ""),
+            "school": clean.get("school", ""), "institution": clean.get("institution", ""),
+            "thesistype": clean.get("type", ""), "shorttitle": clean.get("shorttitle", ""),
+        }
+        people = e["authors"] or e["editors"]
+        out.append({
+            "key": key, "type": kind, "title": e["title"] or key, "year": year,
+            "authors": " and ".join(_inverted(n) for n in people),
+            "note": chicago_note(e), "short": chicago_short_note(e), "bib": chicago_bibliography(e),
+        })
+    return out
+
+
 def _find_bib_file(vault_dir: Path) -> Optional[Path]:
     """Find a .bib file: the one chosen in the desktop's Settings, else
     the first in the vault's sources/ folder, else anywhere in the vault.

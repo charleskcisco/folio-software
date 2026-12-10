@@ -809,15 +809,28 @@ function onCommandKey(e: KeyboardEvent) {
 
 // ── Pickers: the palette, citations, the outline ─────────────────────────
 
-type PickItem = { label: string; hint?: string; indent?: number; run: () => void };
+type PickItem<T = unknown> = {
+  label: string; hint?: string; indent?: number; run: () => void;
+  sub?: string;        // a second, smaller line
+  search?: string;     // what typing matches, when more than the label
+  data?: T;
+};
+
+/** Lower case without accents, so "abel" finds Ábel. */
+const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 /** A search box over a list, as the palette is: typing ranks the items
  *  the way Folio ranks everything; arrows, Page Up/Down and Enter. */
-function picker(o: { label: string; placeholder: string; items: PickItem[]; empty: string; limit?: number }) {
+function picker<T>(o: {
+  label: string; placeholder: string; items: PickItem<T>[]; empty: string; limit?: number;
+  wide?: boolean; footer?: HTMLElement;
+  /** A key on the highlighted item other than plain Enter; true if handled. */
+  onKey?: (item: PickItem<T>, e: KeyboardEvent) => boolean;
+}) {
   const input = el("input", { type: "text", placeholder: o.placeholder, "aria-label": o.placeholder });
   const list = el("div", { class: "palette-list", role: "listbox" });
   let sel = 0;
-  let shown: PickItem[] = [];
+  let shown: PickItem<T>[] = [];
   let rows: HTMLElement[] = [];
   // Scrolling the list moves rows under a still pointer, and WebKit then
   // reports the pointer as moving: only a real move takes the highlight.
@@ -834,11 +847,12 @@ function picker(o: { label: string; placeholder: string; items: PickItem[]; empt
       list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight + 6;
   };
   const draw = () => {
-    shown = o.items.map((it, i) => ({ it, i, r: rank(input.value, it.label) }))
+    const q = fold(input.value);
+    shown = o.items.map((it, i) => ({ it, i, r: rank(q, fold(it.search ?? it.label)) }))
       .filter((x) => x.r !== null).sort((a, b) => a.r! - b.r! || a.i - b.i)
       .map((x) => x.it).slice(0, o.limit ?? 500);
     list.innerHTML = "";
-    rows = shown.map((it, i) => el("button", { class: "palette-row", tabindex: "-1",
+    rows = shown.map((it, i) => el("button", { class: "palette-row" + (it.sub ? " two-line" : ""), tabindex: "-1",
       style: it.indent ? `padding-left: ${11 + it.indent * 16}px` : "",
       onClick: () => { close(); it.run(); },
       onMousemove: (e: MouseEvent) => {
@@ -847,7 +861,11 @@ function picker(o: { label: string; placeholder: string; items: PickItem[]; empt
         pointer = at;
         if (i !== sel) highlight(i, false);
       } },
-      el("span", { text: it.label }), el("span", { class: "muted", text: it.hint ?? "" })));
+      it.sub
+        ? el("span", { class: "two-line-text" }, el("span", { class: "pick-title", text: it.label }),
+            el("span", { class: "pick-sub muted", text: it.sub }))
+        : el("span", { text: it.label }),
+      el("span", { class: "muted", text: it.hint ?? "" })));
     list.append(...rows);
     if (!shown.length) list.append(el("div", { class: "none", text: input.value ? "Nothing matches." : o.empty }));
     list.scrollTop = 0;
@@ -861,10 +879,17 @@ function picker(o: { label: string; placeholder: string; items: PickItem[]; empt
     if (e.key in moves) { e.preventDefault(); highlight(sel + moves[e.key]); }
     if (e.key === "Home" && !input.value) { e.preventDefault(); highlight(0); }
     if (e.key === "End" && !input.value) { e.preventDefault(); highlight(rows.length - 1); }
+    if (e.key === "Enter" && shown[sel] && o.onKey && (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey)) {
+      const it = shown[sel];
+      e.preventDefault();
+      close();
+      if (!o.onKey(it, e)) it.run();
+      return;
+    }
     if (e.key === "Enter" && shown[sel]) { e.preventDefault(); close(); shown[sel].run(); }
   });
-  const close = overlay(el("div", { class: "palette", role: "dialog", "aria-label": o.label },
-    el("label", { class: "palette-input" }, icon("search", 16), input), list), { top: true });
+  const close = overlay(el("div", { class: "palette" + (o.wide ? " wide" : ""), role: "dialog", "aria-label": o.label },
+    el("label", { class: "palette-input" }, icon("search", 16), input), list, o.footer ?? ""), { top: true });
   draw();
   input.focus();
 }
@@ -1014,15 +1039,71 @@ async function noteMenu(n: Note, e: MouseEvent) {
   window.addEventListener("keydown", away, true);
 }
 
+type BibItem = { key: string; type: string; title: string; year: string; authors: string;
+                 note: string; short: string; bib: string };
+
+/** Whether the cursor is inside an inline footnote, ^[ … ]. */
+function inInlineNote(text: string, pos: number): boolean {
+  let depth = 0;
+  for (let i = pos - 1; i >= 0; i--) {
+    const c = text[i];
+    if (c === "\n" && text[i - 1] === "\n") return false;     // a paragraph break ends it
+    if (c === "]") depth++;
+    else if (c === "[") {
+      if (depth === 0) return text[i - 1] === "^";
+      depth--;
+    }
+  }
+  return false;
+}
+
+/** Insert a citation, the way the obsidian-citekey plugin does: the key,
+ *  a full or short Chicago note, or a bibliography entry. */
 async function insertCitation() {
-  const r = await svc.call<{ file: string | null; error: string | null; citekeys: string[] }>("bib.list");
-  if (!r.citekeys.length) {
-    toast(r.error === "no_file" || !r.file ? "No .bib file found in the vault." : `.bib error: ${r.error}`);
+  const r = await svc.call<{ file: string | null; error: string | null; entries: BibItem[]; recent: string[] }>("bib.entries");
+  if (!r.entries.length) {
+    toast(!r.file ? "No .bib file yet. Choose one in Settings → Citations."
+      : r.error === "not_exists" ? "The chosen .bib file is missing. Choose another in Settings."
+      : `Couldn't read the .bib file${r.error && r.error !== "no_entries" ? `: ${r.error}` : "."}`);
     return;
   }
-  picker({
-    label: "Insert citation", placeholder: "Search citations", empty: "No citations.", limit: 200,
-    items: r.citekeys.map((k) => ({ label: k, run: () => editor.insert(`[@${k}]`) })),
+  const order = new Map(r.recent.map((k, i) => [k, i]));
+  const entries = [...r.entries].sort((a, b) =>
+    (order.get(a.key) ?? 1e9) - (order.get(b.key) ?? 1e9));       // recent first; stable otherwise
+  const note = (text: string) => {
+    const { to } = editor.selection();
+    editor.insert(inInlineNote(editor.getText(), to) ? text : `^[${text}]`);
+  };
+  const use = (b: BibItem, text: string) => {
+    if (text === "note") note(b.note);
+    else if (text === "short") note(b.short);
+    else if (text === "bib") editor.insert(b.bib);
+    else editor.insert(`[@${b.key}]`);
+    svc.call("bib.used", { key: b.key }).catch(() => {});
+  };
+  const k = (keys: string, what: string) => el("span", { class: "pick-hint" }, el("b", { text: keys }), ` ${what}`);
+  const mod = isMac ? "⌘" : "Ctrl+", alt = isMac ? "⌥" : "Alt+", shift = isMac ? "⇧" : "Shift+";
+  picker<BibItem>({
+    label: "Insert citation", placeholder: "Search by title, author, year or key", empty: "No citations.",
+    limit: 200, wide: true,
+    items: entries.map((b) => ({
+      label: b.title, data: b,
+      sub: [b.key, b.year, b.authors].filter(Boolean).join("  ·  "),
+      search: `${b.title} ${b.authors} ${b.year} ${b.key}`,
+      run: () => use(b, "key"),
+    })),
+    footer: el("div", { class: "pick-hints" },
+      k("↵", "citekey"), k(`${mod}↵`, "full footnote"), k(`${alt}↵`, "short footnote"),
+      k(isMac ? `${shift}${mod}↵` : `${mod}${shift}↵`, "bibliography")),
+    onKey: (it, e) => {
+      const b = it.data!;
+      const modKey = isMac ? e.metaKey : e.ctrlKey;
+      if (modKey && e.shiftKey) use(b, "bib");
+      else if (modKey) use(b, "note");
+      else if (e.altKey) use(b, "short");
+      else return false;
+      return true;
+    },
   });
 }
 

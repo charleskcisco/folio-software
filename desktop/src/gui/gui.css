@@ -227,6 +227,16 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 0; }
 .setting-label { min-width: 0; overflow-wrap: anywhere; }
 .setting .seg, .setting select, .setting .btn { flex: none; }
+.palette.wide { width: min(820px, 92vw); }
+.palette-row.two-line { align-items: flex-start; padding-top: 8px; padding-bottom: 8px; }
+.two-line-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; text-align: left; }
+.pick-title { white-space: normal; line-height: 1.3; }
+.pick-sub { font-size: 12px; white-space: normal; line-height: 1.35; }
+.pick-hints {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; padding: 9px 12px;
+  border-top: 1px solid var(--line); font-size: 12px; color: var(--muted);
+}
+.pick-hints b { color: var(--fg); font-weight: 600; }
 .font-setting { display: flex; flex-direction: column; gap: 4px; }
 .font-sample {
   font: 18px/1.4 var(--writing-font, var(--display)); padding: 8px 12px; border-radius: 8px;

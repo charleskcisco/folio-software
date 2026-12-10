@@ -2897,3 +2897,52 @@ def test_default_vault_keeps_other_settings(tmp_path, monkeypatch):
     assert folio_service._default_vault_dir() == tmp_path / "Journal"
     assert folio_core._load_config() == {
         "pinned": ["a"], "interface": "gui", "vault": str(tmp_path / "Journal")}
+
+
+def test_chicago_citations_from_bib():
+    """The desktop's picker: entries parsed with braces, accents and
+    abstracts intact, and Chicago notes and bibliography entries."""
+    bib = r"""
+@book{abel2019,
+  title = {Freedom in {{Christ}} in {{Galatians}}: {{A Matter}} of {{Identity}}},
+  author = {{\'A}bel, Franti{\v s}ek},
+  year = {2019}, publisher = {Mohr Siebeck}, address = {T{\"u}bingen}, edition = {2},
+  abstract = {An abstract with an (unbalanced paren, a \$ and an @ sign},
+}
+@article{wright2015,
+  title = {Paul and the Faithfulness of God?},
+  author = {Wright, N. T. and Bird, Michael F. and Gorman, Michael J. and Hays, Richard B.},
+  date = {2015-03}, journaltitle = {Journal for the Study of Paul},
+  volume = {4}, number = {2}, pages = {101--120}, doi = {10.1000/x_y~z},
+}
+@incollection{agamben2017,
+  title = {The Sacred Man}, author = {Agamben, Giorgio},
+  editor = {Heller-Roazen, Daniel and Attell, Kevin},
+  booktitle = {Homo {{Sacer}}}, publisher = {Stanford University Press},
+  address = {Stanford}, year = 2017, pages = {71-74},
+}
+@book{who2010,
+  title = {World Health Report}, author = {{World Health Organization}},
+  shorttitle = {Health Report}, year = {2010},
+}
+"""
+    e = {x["key"]: x for x in folio_core.parse_bib_details(bib)}
+    assert list(e) == ["abel2019", "wright2015", "agamben2017", "who2010"]
+    a = e["abel2019"]
+    assert (a["title"], a["year"], a["authors"]) == (
+        "Freedom in Christ in Galatians: A Matter of Identity", "2019", "Ábel, František")
+    assert a["note"] == ("František Ábel, *Freedom in Christ in Galatians: A Matter of Identity*, "
+                         "2nd ed. (Tübingen: Mohr Siebeck, 2019).")
+    assert a["short"] == "Ábel, *Freedom in Christ in Galatians*."
+    assert a["bib"] == ("Ábel, František. *Freedom in Christ in Galatians: A Matter of Identity*. "
+                        "2nd ed. Tübingen: Mohr Siebeck, 2019.")
+    w = e["wright2015"]
+    assert w["note"] == ("N. T. Wright et al., “Paul and the Faithfulness of God?” "
+                         "*Journal for the Study of Paul* 4, no. 2 (2015): 101–120.")
+    assert w["bib"].startswith("Wright, N. T., Michael F. Bird, Michael J. Gorman, and Richard B. Hays. ")
+    assert w["bib"].endswith("https://doi.org/10.1000/x_y~z.")
+    g = e["agamben2017"]
+    assert g["note"] == ("Giorgio Agamben, “The Sacred Man,” in *Homo Sacer*, ed. Daniel Heller-Roazen "
+                         "and Kevin Attell (Stanford: Stanford University Press, 2017), 71–74.")
+    assert g["short"] == "Agamben, “The Sacred Man.”"
+    assert e["who2010"]["short"] == "World Health Organization, *Health Report*."

@@ -81,6 +81,7 @@ class Service:
         self.storage = core.VaultStorage(
             vault, history=core.NoteHistory(core._config_root("folio") / "history"))
         self._config_lock = threading.Lock()
+        self._bib_cache = None          # ((path, mtime_ns), parsed entries)
 
     # ── helpers ──
 
@@ -298,6 +299,42 @@ class Service:
 
     async def spell_dicts(self):
         return await asyncio.to_thread(core._aspell_dicts)
+
+    async def bib_entries(self):
+        """The .bib's entries with title, authors, year and Chicago notes,
+        and the keys inserted most recently. Parsed again only when the
+        file changes: a Zotero library runs to thousands of entries."""
+        def load():
+            p = core._find_bib_file(self.storage.vault_dir)
+            if not p:
+                return None, "no_file", []
+            try:
+                stamp = (str(p), p.stat().st_mtime_ns)
+            except OSError:
+                return p, "not_exists", []
+            if self._bib_cache and self._bib_cache[0] == stamp:
+                entries = self._bib_cache[1]
+            else:
+                try:
+                    entries = core.parse_bib_details(p.read_text(encoding="utf-8-sig", errors="replace"))
+                except Exception as exc:     # a .bib this parser can't read
+                    return p, str(exc), []
+                self._bib_cache = (stamp, entries)
+            return p, (None if entries else "no_entries"), entries
+        path, error, entries = await asyncio.to_thread(load)
+        recent = core._load_config().get("citation_history", [])
+        return {"file": str(path) if path else None, "error": error, "entries": entries,
+                "recent": recent if isinstance(recent, list) else []}
+
+    async def bib_used(self, key):
+        """Put a citekey at the front of the recent list (100 kept)."""
+        with self._config_lock:
+            cfg = core._load_config()
+            old = cfg.get("citation_history")
+            old = old if isinstance(old, list) else []
+            cfg["citation_history"] = [key] + [k for k in old if k != key][:99]
+            core._save_config(cfg)
+        return {"ok": True}
 
     async def bib_list(self):
         entries, path, _mtime, error = await asyncio.to_thread(
