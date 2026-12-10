@@ -838,13 +838,22 @@ def test_bib_openers_is_independent_of_block_parsing():
     print("  Independent opener scan OK")
 
 
+def _app_sources(separate=False):
+    """The app's source -- the terminal app and its core -- for the tests
+    that read code rather than run it. Both files, so a guard does not go
+    quiet because what it guards moved from one to the other."""
+    here = Path(__file__).parent
+    texts = [(here / f).read_text(encoding="utf-8") for f in ("folio.py", "folio_core.py")]
+    return texts if separate else "\n".join(texts)
+
+
 def test_typst_writer_disables_native_citations():
     # The Typst writer emits #cite(<key>) when it can, which needs a
     # #bibliography() the templates deliberately do not declare -- so the
     # export must ask for citeproc's rendered text instead. Whether a
     # given pandoc does this by default varies by version; 3.1.11.1 on a
     # writerdeck does, 3.10 does not, and the export cannot depend on it.
-    src = (Path(__file__).parent / "folio.py").read_text(encoding="utf-8")
+    src = _app_sources()
     assert '"--to", "typst-citations"' in src, "typst writer may emit #cite()"
     assert '"--to", "typst",' not in src, "a bare typst writer target remains"
     print("  Typst native citations disabled OK")
@@ -925,12 +934,10 @@ def test_rts_is_bound_before_it_is_read():
     # deciding what is "read afterwards" needs real control-flow
     # analysis rather than line numbers.
     #
-    # The honest gap is that the export coroutine lives inside
-    # create_app and no test can run it. Until that changes, bugs on
-    # that path are found by exporting, not by this file.
+    # export_note itself is now run end to end by test_export_note.
     import ast
-    src = (Path(__file__).parent / "folio.py").read_text(encoding="utf-8")
-    for fn in ast.walk(ast.parse(src)):
+    trees = [ast.parse(t) for t in _app_sources(separate=True)]
+    for fn in (n for tree in trees for n in ast.walk(tree)):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         binds, reads = [], []
@@ -1531,7 +1538,7 @@ def test_no_default_encoding_io():
     # A regression guard for the whole class: any text I/O without an
     # explicit encoding is locale-dependent, and the locale is only
     # UTF-8 on the machines we happen to develop on.
-    src = (Path(__file__).parent / "folio.py").read_text(encoding="utf-8")
+    src = _app_sources()
     offenders = []
     for i, line in enumerate(src.splitlines(), 1):
         stripped = line.strip()
@@ -2121,6 +2128,42 @@ def test_core_has_no_terminal_ui():
     print("  Core free of terminal UI OK")
 
 
+def test_export_note():
+    # The export pipeline, run end to end through the core -- possible
+    # since it left the terminal UI. Skipped where pandoc or typst is not
+    # installed.
+    import asyncio
+    if not (detect_pandoc() and detect_typst()):
+        return
+    with tempfile.TemporaryDirectory() as td:
+        storage = VaultStorage(Path(td) / "vault")
+        entry = storage.create_entry("essay")
+        text = ("---\ntitle: Test Essay\nauthor: A. Student\nstyle: chicago\n---\n\n"
+                "A first paragraph with “curly quotes” and a footnote.[^1]\n\n"
+                "[^1]: The footnote.\n")
+        storage.save_entry(entry, text)
+        said = []
+        notify = lambda message, duration=None: said.append(message)
+
+        pdf = asyncio.run(folio_core.export_note(storage, entry, text, "pdf", "typst", notify))
+        assert pdf is not None and pdf.suffix == ".pdf", said
+        assert pdf.read_bytes()[:5] == b"%PDF-" and pdf.parent == storage.pdf_dir
+        assert said[-1].startswith("Exported:"), said
+
+        said.clear()
+        docx = asyncio.run(folio_core.export_note(storage, entry, text, "docx", "typst", notify))
+        assert docx is not None and docx.suffix == ".docx", said
+        assert zipfile.is_zipfile(docx) and docx.parent == storage.docx_dir
+
+        # A failure is reported and returns None, never a stale file.
+        said.clear()
+        broken = text.replace("style: chicago", "style: chicago\nbibliography: missing.bib")
+        assert asyncio.run(folio_core.export_note(
+            storage, entry, broken, "pdf", "typst", notify)) is None
+        assert any("bibliography" in m for m in said), said
+    print("  export_note OK")
+
+
 def _stamp(dt):
     return dt.astimezone(folio.timezone.utc).strftime(folio.NoteHistory._STAMP)
 
@@ -2437,6 +2480,7 @@ if __name__ == "__main__":
     test_typst_font_args()
     test_memoized_layout_division()
     test_core_has_no_terminal_ui()
+    test_export_note()
     test_templates_accept_every_wrapper_argument()
     test_subtitle_in_docx_filters()
     test_typst_template_exists()
