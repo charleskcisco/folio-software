@@ -6,6 +6,15 @@ This template should help get you started developing with Tauri in vanilla HTML,
 
 - [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
 
+## Two interfaces
+
+The app opens the desktop interface (`src/gui/`, talking to `folio
+--serve` over JSON-RPC) unless config.json says `"interface": "terminal"`,
+which opens the classic writerdeck interface: `folio.py` in xterm.js
+over a pty, exactly as on a deck. Each can switch to the other (Settings,
+or the classic Options screen), and `FOLIO_UI=gui|terminal` overrides
+both. The new interface became the default in 0.2.0.
+
 ## How Folio is packaged
 
 Folio is frozen by `../freeze.sh` into a folder (PyInstaller `--onedir`),

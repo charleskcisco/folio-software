@@ -79,15 +79,16 @@ fn app_exit(app: tauri::AppHandle) {
 #[tauri::command(async)]
 fn ui_mode() -> String {
     // FOLIO_UI overrides; otherwise the "interface" setting in Folio's
-    // config.json, which either interface can change.
+    // config.json, which either interface can change. Since 0.2.0 the new
+    // interface is the default; only a saved "terminal" opens the classic.
     if let Ok(v) = std::env::var("FOLIO_UI") {
-        return if v == "gui" { "gui".into() } else { "terminal".into() };
+        return if v == "terminal" { "terminal".into() } else { "gui".into() };
     }
     let chosen = folio_config_dir()
         .and_then(|d| std::fs::read_to_string(d.join("config.json")).ok())
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.get("interface").and_then(|i| i.as_str()).map(String::from));
-    if chosen.as_deref() == Some("gui") { "gui".into() } else { "terminal".into() }
+    if chosen.as_deref() == Some("terminal") { "terminal".into() } else { "gui".into() }
 }
 
 /// Folio's config directory: folio_core._config_root("folio").
