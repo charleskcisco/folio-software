@@ -119,10 +119,10 @@ jobs:
           set -eux
           curl -fsSL -o pandoc.zip \
             "https://github.com/jgm/pandoc/releases/download/${PANDOC_VERSION}/pandoc-${PANDOC_VERSION}-windows-x86_64.zip"
-          unzip -q pandoc.zip
+          pwsh -NoProfile -Command "Expand-Archive -Force pandoc.zip -DestinationPath ."
           curl -fsSL -o typst.zip \
             "https://github.com/typst/typst/releases/download/${TYPST_VERSION}/typst-${{ matrix.triple }}.zip"
-          unzip -q typst.zip
+          pwsh -NoProfile -Command "Expand-Archive -Force typst.zip -DestinationPath ."
           mkdir -p "$HOME/tools"
           # Located rather than assumed; see the macOS step.
           cp "$(find . -type f -name pandoc.exe | head -1)" "$HOME/tools/"
