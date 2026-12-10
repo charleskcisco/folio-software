@@ -1,0 +1,2571 @@
+"""Folio's core: notes, storage, export, citations, spell check and settings.
+
+Everything here works without a screen. The terminal app (folio.py) draws
+the deck's interface on top of it, and a desktop interface can use the
+same code, so both read and write notes, history and exports identically.
+Nothing in this module may import prompt_toolkit; test_folio.py checks.
+"""
+
+from __future__ import annotations
+import asyncio
+import bisect
+import inspect
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Optional
+
+# ════════════════════════════════════════════════════════════════════════
+#  Data Models
+# ════════════════════════════════════════════════════════════════════════
+
+
+@dataclass
+class Entry:
+    """A markdown file in the vault."""
+    path: Path          # Full path to the .md file
+    name: str           # Filename without .md extension
+    modified: float     # os.path.getmtime timestamp
+
+
+@dataclass
+class BibEntry:
+    """Minimal .bib entry for search and insertion."""
+    citekey: str
+
+
+# ════════════════════════════════════════════════════════════════════════
+#  Storage
+# ════════════════════════════════════════════════════════════════════════
+
+
+def _ensure_writable(d: "Path") -> bool:
+    """Ensure directory d exists and is writable, repairing perms if needed.
+
+    Export dirs can end up read-only (e.g. 0555) on some setups — notably
+    Syncthing-managed folders — which makes pandoc/LibreOffice fail to
+    write output. Add owner rwx so exports can land there.
+    """
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    if os.access(d, os.W_OK):
+        return True
+    try:
+        d.chmod(d.stat().st_mode | 0o700)  # ensure owner read/write/exec
+    except OSError:
+        pass
+    return os.access(d, os.W_OK)
+
+
+# Characters Windows refuses in a filename, and the device names it
+# reserves regardless of extension. Enforced on every platform, not only
+# Windows: a vault is a synced folder, so a note titled "Chapter 1: The
+# Beginning" created on the deck becomes a file that cannot be written on
+# the student's laptop -- a sync error nobody is positioned to debug.
+_ILLEGAL_CHARS = '<>:"|?*\\'
+_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def _safe_component(part: str) -> str:
+    """Make one path component safe to use as a filename anywhere."""
+    out = "".join(
+        "-" if (ch in _ILLEGAL_CHARS or ord(ch) < 32) else ch for ch in part
+    )
+    # Windows silently strips trailing dots and spaces, so a name ending
+    # in one is written to a different path than the one we then look for.
+    out = out.rstrip(". ")
+    if out.split(".")[0].upper() in _RESERVED_NAMES:
+        out += "_"
+    return out
+
+
+def safe_entry_name(name: str) -> str:
+    """Sanitise a vault-relative note name, keeping its subdirectories.
+
+    '/' is meaningful here -- rename_entry treats it as "move to this
+    folder under the vault root" -- so components are cleaned
+    individually. '..' is dropped rather than cleaned, so a typed name
+    can never walk out of the vault.
+    """
+    parts = [_safe_component(p) for p in name.split("/")
+             if p not in ("", ".", "..")]
+    return "/".join(p for p in parts if p)
+
+
+# Windows' classic file API stops at MAX_PATH, 260 characters. A vault in
+# OneDrive starts a long way in -- "C:\Users\Name\OneDrive - School
+# Name\Vault" is sixty-odd before the first folder -- and one deeply filed
+# note took Folio down at startup with WinError 3, "the system cannot find
+# the path specified", while Obsidian opened it fine. Obsidian uses the
+# extended form, \\?\C:\..., which has no such limit; so does Folio for
+# any path that needs it. 248 leaves room for the hidden sibling an atomic
+# save writes beside the note.
+_WIN_LONG = 248
+_WIN_PREFIX = "\\\\?\\"
+
+
+def _win_long_str(s: str, force: bool = False) -> str:
+    """A Windows path in extended-length form if it is long (or forced)."""
+    import ntpath
+    if s.startswith(_WIN_PREFIX):
+        return s
+    if not force and len(s) < _WIN_LONG:
+        return s
+    s = ntpath.abspath(s)
+    if s.startswith("\\\\"):            # \\server\share -> \\?\UNC\server\share
+        return _WIN_PREFIX + "UNC\\" + s[2:]
+    return _WIN_PREFIX + s
+
+
+def _win_plain_str(s: str) -> str:
+    """The same path without the extended-length prefix."""
+    if s.startswith(_WIN_PREFIX + "UNC\\"):
+        return "\\\\" + s[len(_WIN_PREFIX) + 4:]
+    if s.startswith(_WIN_PREFIX):
+        return s[len(_WIN_PREFIX):]
+    return s
+
+
+def _win_long(path, force: bool = False) -> Path:
+    """path, in a form Windows can open however long it is. Unchanged
+    elsewhere, and unchanged on Windows when it is short enough -- so the
+    paths that pins and history are keyed on stay as they always were."""
+    if sys.platform != "win32":
+        return Path(path)
+    return Path(_win_long_str(str(path), force))
+
+
+def _win_plain(path) -> Path:
+    if sys.platform != "win32":
+        return Path(path)
+    return Path(_win_plain_str(str(path)))
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Replace a file's contents so that a crash leaves the old or the new.
+
+    A plain write truncates the file first and fills it after, so power
+    lost in between -- a writerdeck unplugged mid-autosave -- leaves a
+    note that is empty or cut short. Writing a hidden sibling, flushing it
+    to the disk and renaming it over the note is all-or-nothing.
+
+    The sibling is a dotfile with no .md suffix, which Folio's listing,
+    Obsidian and the vault watcher all skip. A symlinked note is written
+    through to its target rather than replaced by a regular file. Where
+    the rename is refused -- Windows, while another program holds the
+    note open -- it falls back to the plain write it replaced.
+    """
+    target = _win_long(os.path.realpath(path))
+    tmp = _win_long(target.with_name(f".{target.name}.folio-tmp"))
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            shutil.copymode(target, tmp)
+        except OSError:
+            pass
+        try:
+            os.replace(tmp, target)
+        except PermissionError:
+            target.write_text(text, encoding="utf-8")
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+class NoteHistory:
+    """Snapshots of each note, kept outside the vault.
+
+    Outside, as Obsidian keeps its own file recovery, and for its reason:
+    whatever damages the vault -- a bad sync, a deleted folder -- cannot
+    take the history with it. It also keeps Folio out of Obsidian's way
+    and out of Syncthing's. Nothing here is synced, so two devices never
+    write conflicting history; each keeps its own.
+
+    Layout under root:
+      index.json          {id: {"path": "/abs/path/to/note.md"}}
+      <id>/<stamp>.md     one file per snapshot, stamped in UTC
+
+    Notes are tracked by id rather than path, so a rename in Folio moves
+    the history along (rename). A rename anywhere else -- Obsidian,
+    Finder, restoring from the trash -- is caught the next time the note
+    is recorded: a note with no history adopts an orphaned one whose
+    latest snapshot holds exactly its text.
+
+    Kept per note: the RECENT newest snapshots, plus the newest from each
+    of the last DAILY_DAYS days, so yesterday's draft survives a busy
+    afternoon. Snapshots are at least MIN_INTERVAL apart while saving;
+    opening a note and leaving the editor record regardless.
+
+    Best effort throughout. History exists to rescue writing, so a
+    failure here must never stop a save; callers swallow OSError.
+    """
+
+    RECENT = 10
+    DAILY_DAYS = 14
+    MIN_INTERVAL = 300
+    _STAMP = "%Y%m%dT%H%M%S.%fZ"
+
+    def __init__(self, root: Path):
+        self.root = root
+        self._lock = threading.Lock()
+
+    # ── index ──
+
+    def _index_path(self) -> Path:
+        return self.root / "index.json"
+
+    def _load(self) -> dict:
+        try:
+            data = json.loads(self._index_path().read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save(self, index: dict) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(self._index_path(), json.dumps(index, indent=1))
+
+    @staticmethod
+    def _key(path) -> str:
+        # Without any extended-length prefix: whether a path carries one
+        # depends on its length, and a rename can change that.
+        return os.path.abspath(str(_win_plain(path)))
+
+    # ── snapshots ──
+
+    def _files(self, note_id: str) -> list:
+        """Snapshot files for an id, newest first."""
+        d = self.root / note_id
+        try:
+            files = [f for f in d.glob("*.md") if not f.name.startswith(".")]
+        except OSError:
+            return []
+        return sorted(files, key=lambda f: f.name, reverse=True)
+
+    @classmethod
+    def _when(cls, f: Path) -> Optional[datetime]:
+        try:
+            return datetime.strptime(f.stem, cls._STAMP).replace(
+                tzinfo=timezone.utc)
+        except ValueError:
+            return None
+
+    def _find(self, index: dict, key: str, content: Optional[str]):
+        """(id tracking this note, whether an orphan was just adopted).
+
+        An adoption changes the index in memory only; the caller saves.
+        """
+        for note_id, meta in index.items():
+            if meta.get("path") == key:
+                return note_id, False
+        if content is None:
+            return None, False
+        for note_id, meta in index.items():
+            if os.path.exists(meta.get("path", "")):
+                continue
+            files = self._files(note_id)
+            try:
+                if files and files[0].read_text(encoding="utf-8") == content:
+                    meta["path"] = key
+                    return note_id, True
+            except OSError:
+                continue
+        return None, False
+
+    def record(self, path, content: str, min_interval: float = 0) -> bool:
+        """Snapshot content for the note at path; True if one was written.
+
+        Skipped when it matches the latest snapshot, when the latest is
+        younger than min_interval, and for a note that has never held any
+        text (a fresh, empty note has nothing to recover).
+        """
+        with self._lock:
+            index = self._load()
+            key = self._key(path)
+            note_id, adopted = self._find(index, key, content)
+            files = self._files(note_id) if note_id else []
+            if files:
+                try:
+                    if files[0].read_text(encoding="utf-8") == content:
+                        if adopted:
+                            self._save(index)
+                        return False
+                except OSError:
+                    pass
+                last = self._when(files[0])
+                if (min_interval and last and
+                        (datetime.now(timezone.utc) - last).total_seconds()
+                        < min_interval):
+                    return False
+            elif not content.strip():
+                return False
+            if not note_id:
+                note_id = uuid.uuid4().hex[:12]
+            index.setdefault(note_id, {})["path"] = key
+            d = self.root / note_id
+            d.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(timezone.utc).strftime(self._STAMP)
+            _atomic_write_text(d / f"{stamp}.md", content)
+            self._prune(note_id)
+            self._save(index)
+            return True
+
+    def _prune(self, note_id: str) -> None:
+        files = self._files(note_id)
+        keep = set(files[:self.RECENT])
+        today = datetime.now().date()
+        seen_days = set()
+        for f in files:
+            when = self._when(f)
+            if when is None:
+                continue
+            day = when.astimezone().date()
+            if (today - day).days < self.DAILY_DAYS and day not in seen_days:
+                seen_days.add(day)
+                keep.add(f)
+        for f in files:
+            if f not in keep:
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+
+    def rename(self, old, new) -> None:
+        """Move a note's history along with a rename made in Folio."""
+        with self._lock:
+            index = self._load()
+            note_id, _ = self._find(index, self._key(old), None)
+            if note_id:
+                index[note_id]["path"] = self._key(new)
+                self._save(index)
+
+    def versions(self, path, content: Optional[str] = None) -> list:
+        """(when, snapshot path) for a note, newest first.
+
+        content, when given, lets a note renamed outside Folio find its
+        history before anything has been recorded under the new name.
+        """
+        with self._lock:
+            index = self._load()
+            note_id, adopted = self._find(index, self._key(path), content)
+            if not note_id:
+                return []
+            if adopted:
+                self._save(index)
+            out = []
+            for f in self._files(note_id):
+                when = self._when(f)
+                if when:
+                    out.append((when, f))
+            return out
+
+
+class VaultStorage:
+    def __init__(self, vault_dir: Path, history: Optional[NoteHistory] = None):
+        self.vault_dir = vault_dir
+        # None outside the running app, so tests and tools that open a
+        # vault never write snapshots into the real config directory.
+        self.history = history
+        self.pdf_dir = vault_dir / "pdf"
+        self.docx_dir = vault_dir / "docx"
+        self.vault_dir.mkdir(parents=True, exist_ok=True)
+        self.pdf_dir.mkdir(parents=True, exist_ok=True)
+        self.docx_dir.mkdir(parents=True, exist_ok=True)
+        # Repair read-only export dirs so exports can be written.
+        _ensure_writable(self.pdf_dir)
+        _ensure_writable(self.docx_dir)
+
+    def list_export_paths(self):
+        """The .pdf/.docx files that belong in the exports listing.
+
+        Skips hidden files. Syncing a vault from macOS drags AppleDouble
+        sidecars (._name.pdf) along with it, and they otherwise fill the
+        exports screen with entries that cannot be printed or shared --
+        on a writerdeck they crowded the real exports off the list.
+
+        Shared by the exports listing and the background watcher that
+        decides when to refresh it, so the two cannot disagree about
+        which files count. iter_md_paths exists for the same reason.
+        """
+        out = []
+        for d in (self.pdf_dir, self.docx_dir):
+            if not d.is_dir():
+                continue
+            for ext in ("*.pdf", "*.docx"):
+                out.extend(p for p in d.glob(ext)
+                           if not p.name.startswith("."))
+        return out
+
+    def iter_md_paths(self):
+        """Yield the .md files that belong in the vault listing.
+
+        Skips hidden files, files inside hidden directories (e.g.
+        Syncthing's .stversions/.stfolder), and the pdf/docx export
+        dirs. Shared by list_entries and the background vault watcher so
+        both agree on exactly which files count.
+        """
+        for p, _ in self._iter_md():
+            yield p
+
+    def _walk_md(self):
+        """(full path, vault-relative path) of each note, as strings.
+
+        The one walk behind the listing and the background watcher, so the
+        two can never disagree about which files count. os.walk on plain
+        strings, not pathlib's rglob: per-file Path objects, relative_to
+        and is_relative_to cost about a second for 823 notes on a Pi Zero
+        2 W, and the watcher's walk held the interpreter long enough to
+        stall the screen mid-scroll every thirty seconds.
+
+        Hidden folders and the pdf/docx export folders are never entered.
+        On Windows the walk runs in extended-length form, so folders
+        nested past MAX_PATH are still searched.
+        """
+        root = str(_win_long(self.vault_dir, force=True))
+        skip = {os.path.normcase(str(_win_long(d, force=True)))
+                for d in (self.pdf_dir, self.docx_dir)}
+        win = sys.platform == "win32"
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                d for d in dirnames if not d.startswith(".")
+                and os.path.normcase(os.path.join(dirpath, d)) not in skip]
+            rel_dir = os.path.relpath(dirpath, root)
+            for name in filenames:
+                if name.startswith("."):
+                    continue
+                if not (name.lower() if win else name).endswith(".md"):
+                    continue
+                rel = name if rel_dir == os.curdir else os.path.join(rel_dir, name)
+                yield os.path.join(dirpath, name), rel
+
+    def _iter_md(self):
+        """(path, vault-relative Path) for each note. On Windows a path
+        comes back in the form it needs: plain when short, extended when
+        long."""
+        for _, rel in self._walk_md():
+            yield _win_long(self.vault_dir / rel), Path(rel)
+
+    def md_signature(self):
+        """A fingerprint of every note -- path, mtime, size -- that changes
+        when one is added, removed or rewritten. For the watcher."""
+        sig = []
+        for full, _ in self._walk_md():
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            sig.append((full, st.st_mtime_ns, st.st_size))
+        sig.sort()
+        return tuple(sig)
+
+    def list_entries(self) -> list[Entry]:
+        """List .md files recursively, sorted by modified desc.
+
+        A note that cannot be examined is still listed, at the bottom,
+        rather than allowed to stop the listing: one unreadable file used
+        to take the whole app down before it drew a screen.
+        """
+        entries = []
+        for full, rel in self._walk_md():
+            try:
+                modified = os.stat(full).st_mtime
+            except OSError:
+                modified = 0.0
+            entries.append(Entry(
+                path=_win_long(self.vault_dir / rel),
+                name=os.path.splitext(rel)[0], modified=modified,
+            ))
+        return sorted(entries, key=lambda e: e.modified, reverse=True)
+
+    def read_entry(self, entry: Entry) -> str:
+        return entry.path.read_text(encoding="utf-8")
+
+    def save_entry(self, entry: Entry, content: str) -> None:
+        _atomic_write_text(entry.path, content)
+        self.snapshot(entry, content, NoteHistory.MIN_INTERVAL)
+
+    def snapshot(self, entry: Entry, content: str, min_interval: float = 0) -> None:
+        """Record a history snapshot, never letting a failure escape."""
+        if self.history is None:
+            return
+        try:
+            self.history.record(entry.path, content, min_interval)
+        except (OSError, ValueError):
+            pass
+
+    def create_entry(self, name: str) -> Entry:
+        name = safe_entry_name(name) or "untitled"
+        path = _win_long(self.vault_dir / f"{name}.md")
+        _win_long(path.parent).mkdir(parents=True, exist_ok=True)
+        path.touch()
+        return Entry(path=path, name=name, modified=path.stat().st_mtime)
+
+    def rename_entry(self, entry: Entry, new_name: str) -> Entry:
+        new_name = safe_entry_name(new_name) or "untitled"
+        if "/" not in new_name:
+            # No slash — rename within same directory
+            new_path = _win_plain(entry.path).parent / f"{new_name}.md"
+        else:
+            # Has slash — resolve relative to vault root
+            new_path = self.vault_dir / f"{new_name}.md"
+        _win_long(new_path.parent).mkdir(parents=True, exist_ok=True)
+        _win_long(entry.path).rename(_win_long(new_path))
+        if self.history is not None:
+            try:
+                self.history.rename(entry.path, new_path)
+            except (OSError, ValueError):
+                pass
+        rel = new_path.relative_to(self.vault_dir).with_suffix("")
+        new_path = _win_long(new_path)
+        return Entry(path=new_path, name=str(rel), modified=new_path.stat().st_mtime)
+
+    def delete_entry(self, entry: Entry) -> None:
+        # Soft delete: move into the vault's .trash/ (the same folder
+        # Obsidian uses for its vault trash), bumping the name on
+        # collision. iter_md_paths skips dot-dirs, so trashed notes
+        # disappear from the list and the watcher automatically.
+        trash = self.vault_dir / ".trash"
+        trash.mkdir(parents=True, exist_ok=True)
+        dest = trash / entry.path.name
+        counter = 2
+        while _win_long(dest).exists():
+            dest = trash / f"{entry.path.stem} {counter}{entry.path.suffix}"
+            counter += 1
+        shutil.move(str(_win_long(entry.path)), str(_win_long(dest)))
+
+    def list_trash(self) -> list[Path]:
+        """Trashed notes, newest first."""
+        trash = self.vault_dir / ".trash"
+        if not trash.is_dir():
+            return []
+        files = [p for p in trash.glob("*.md") if not p.name.startswith(".")]
+
+        def mtime(p):
+            try:
+                return p.stat().st_mtime
+            except OSError:
+                return 0.0
+
+        files.sort(key=mtime, reverse=True)
+        return files
+
+    def restore_trashed(self, trash_path: Path) -> Path:
+        """Move a trashed note back into the vault root (the origin
+        folder isn't recorded), bumping the name on collision."""
+        dest = self.vault_dir / trash_path.name
+        counter = 2
+        while _win_long(dest).exists():
+            dest = self.vault_dir / (
+                f"{trash_path.stem} {counter}{trash_path.suffix}")
+            counter += 1
+        shutil.move(str(_win_long(trash_path)), str(_win_long(dest)))
+        return _win_long(dest)
+
+    def empty_trash(self) -> int:
+        """Permanently delete all trashed notes; returns the count."""
+        n = 0
+        for p in self.list_trash():
+            try:
+                p.unlink()
+                n += 1
+            except OSError:
+                pass
+        return n
+
+
+# ════════════════════════════════════════════════════════════════════════
+#  PDF Export Helpers
+# ════════════════════════════════════════════════════════════════════════
+
+_APP_DIR = Path(__file__).resolve().parent
+_REFS_DIR = _APP_DIR / "refs"
+_TEMPLATES_DIR = _APP_DIR / "templates"
+_FONTS_DIR = _APP_DIR / "fonts"
+_CSL_DIR = _APP_DIR / "csl"
+_DEFAULT_SPACING = "double"
+
+# Spacings the Typst template implements. Anything else names a reference
+# .docx in refs/ (dg.double, quiz, ...) that only the LibreOffice chain can
+# honour, so those documents fall back to it -- see _pdf_engine.
+_TYPST_SPACINGS = ("single", "double")
+
+# PDF engines, in Options cycling order. Evaluation scaffolding: typst is
+# being compared against the original docx->LibreOffice chain, and this
+# setting exists so the comparison can be made on the writerdeck itself.
+# Remove the option once the decision is made.
+PDF_ENGINES = ("typst", "libreoffice")
+
+
+def parse_yaml_frontmatter(content: str) -> dict:
+    """Extract key:value pairs from YAML frontmatter fenced by ---."""
+    m = re.match(r"^---\n(.*?)\n---", content, re.DOTALL)
+    if not m:
+        return {}
+    yaml: dict[str, str] = {}
+    for line in m.group(1).split("\n"):
+        idx = line.find(":")
+        if idx > 0:
+            key = line[:idx].strip()
+            val = line[idx + 1 :].strip()
+            # Strip surrounding quotes
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                val = val[1:-1]
+            yaml[key] = val
+    return yaml
+
+
+def resolve_reference_doc(yaml: dict) -> Optional[Path]:
+    """Return path to the reference .docx for pandoc, or None."""
+    if not _REFS_DIR.is_dir():
+        return None
+    # Explicit spacing: field
+    if yaml.get("spacing"):
+        p = _REFS_DIR / (yaml["spacing"] + ".docx")
+        if p.exists():
+            return p
+    # Default
+    p = _REFS_DIR / (_DEFAULT_SPACING + ".docx")
+    if p.exists():
+        return p
+    # Any .docx
+    for p in sorted(_REFS_DIR.glob("*.docx")):
+        return p
+    return None
+
+
+def _env_bin(var: str) -> Optional[str]:
+    """A helper binary named by an environment variable, or None.
+
+    Set by a wrapper that already knows where it put its binaries. A
+    bundler may store them under a mangled name -- Tauri suffixes
+    sidecars with the target triple (pandoc-aarch64-apple-darwin), which
+    no amount of searching ./bin or PATH will ever find. Highest
+    precedence, so an explicit path always wins.
+    """
+    p = os.environ.get(var, "").strip()
+    return p if p and os.path.isfile(p) else None
+
+
+def _bundled_bin(name: str) -> Optional[str]:
+    """Path to a helper binary shipped with the app, or None.
+
+    Bundled tools win over PATH so a packaged build is self-contained and
+    does not depend on what the host machine happens to have installed.
+    A PyInstaller build unpacks to sys._MEIPASS; a source checkout just
+    uses the app dir, so dropping a binary in ./bin works either way.
+    """
+    roots = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    roots.append(_APP_DIR)
+    exe = name + (".exe" if sys.platform == "win32" else "")
+    for root in roots:
+        p = root / "bin" / exe
+        if p.is_file():
+            return str(p)
+    return None
+
+
+def detect_pandoc() -> Optional[str]:
+    """Find the pandoc binary."""
+    found = (_env_bin("FOLIO_PANDOC") or _env_bin("JOURNAL_PANDOC")
+             or _bundled_bin("pandoc")
+             or shutil.which("pandoc"))
+    if found:
+        return found
+    for p in [
+        "/usr/local/bin/pandoc",
+        "/opt/homebrew/bin/pandoc",
+        "/usr/bin/pandoc",
+        "/snap/bin/pandoc",
+    ]:
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def detect_typst() -> Optional[str]:
+    """Find the typst binary (PDF export engine)."""
+    found = (_env_bin("FOLIO_TYPST") or _env_bin("JOURNAL_TYPST")
+             or _bundled_bin("typst")
+             or shutil.which("typst"))
+    if found:
+        return found
+    for p in [
+        "/usr/local/bin/typst",
+        "/opt/homebrew/bin/typst",
+        "/usr/bin/typst",
+        "/snap/bin/typst",
+    ]:
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def detect_libreoffice() -> Optional[str]:
+    """Find the LibreOffice/soffice binary."""
+    if sys.platform == "darwin":
+        candidates = [
+            "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+            "/usr/local/bin/soffice",
+        ]
+    else:
+        candidates = [
+            "/usr/bin/libreoffice",
+            "/usr/bin/soffice",
+            "/usr/local/bin/libreoffice",
+            "/snap/bin/libreoffice",
+        ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return shutil.which("libreoffice") or shutil.which("soffice")
+
+
+# ── Lua filter generators ─────────────────────────────────────────────
+
+
+def _lua_bib_entry_xml() -> str:
+    """Lua snippet: convert a Para block to a hanging-indent OpenXML raw block.
+
+    Walks each inline element so that Emph (italic) and Strong (bold)
+    formatting survive into the OpenXML output – fixing the bug where
+    ``pandoc.utils.stringify`` stripped all markup from bibliography entries.
+    """
+    return """
+local function escape_xml(s)
+  s = s:gsub("&", "&amp;")
+  s = s:gsub("<", "&lt;")
+  s = s:gsub(">", "&gt;")
+  return s
+end
+
+local function inlines_to_openxml(inlines)
+  local runs = {}
+  for _, inl in ipairs(inlines) do
+    if inl.t == "Emph" then
+      local txt = escape_xml(pandoc.utils.stringify(inl))
+      table.insert(runs, string.format(
+        '<w:r><w:rPr><w:i/><w:iCs/></w:rPr><w:t xml:space="preserve">%s</w:t></w:r>', txt))
+    elseif inl.t == "Strong" then
+      local txt = escape_xml(pandoc.utils.stringify(inl))
+      table.insert(runs, string.format(
+        '<w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t xml:space="preserve">%s</w:t></w:r>', txt))
+    elseif inl.t == "Str" then
+      table.insert(runs, string.format(
+        '<w:r><w:t xml:space="preserve">%s</w:t></w:r>', escape_xml(inl.text)))
+    elseif inl.t == "Space" then
+      table.insert(runs, '<w:r><w:t xml:space="preserve"> </w:t></w:r>')
+    elseif inl.t == "SoftBreak" or inl.t == "LineBreak" then
+      table.insert(runs, '<w:r><w:t xml:space="preserve"> </w:t></w:r>')
+    elseif inl.t == "Link" then
+      local txt = escape_xml(pandoc.utils.stringify(inl))
+      table.insert(runs, string.format(
+        '<w:r><w:t xml:space="preserve">%s</w:t></w:r>', txt))
+    else
+      local txt = escape_xml(pandoc.utils.stringify(inl))
+      if txt ~= "" then
+        table.insert(runs, string.format(
+          '<w:r><w:t xml:space="preserve">%s</w:t></w:r>', txt))
+      end
+    end
+  end
+  return table.concat(runs)
+end
+
+local function bib_entry_block(block)
+  local runs_xml = inlines_to_openxml(block.content)
+  return pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:ind w:left="720" w:hanging="720"/>
+  </w:pPr>
+  %s
+</w:p>]], runs_xml))
+end
+
+local function is_bib_heading(block)
+  if block.t ~= "Header" then return false end
+  local text = pandoc.utils.stringify(block)
+  return text:match("Bibliography") or text:match("References") or text:match("Works Cited")
+end
+"""
+
+
+def _lua_basic_filter() -> str:
+    """Page break before Bibliography heading + hanging indent for entries."""
+    return _lua_bib_entry_xml() + """
+function Pandoc(doc)
+  local new_blocks = {}
+  local in_bib = false
+  for i, block in ipairs(doc.blocks) do
+    if is_bib_heading(block) then
+      in_bib = true
+      table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:pStyle w:val="Heading%d"/>
+    <w:pageBreakBefore/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], block.level, pandoc.utils.stringify(block))))
+    elseif in_bib and block.t == "Header" then
+      in_bib = false
+      table.insert(new_blocks, block)
+    elseif in_bib and block.t == "Para" then
+      table.insert(new_blocks, bib_entry_block(block))
+    else
+      table.insert(new_blocks, block)
+    end
+  end
+  doc.blocks = new_blocks
+  return doc
+end"""
+
+
+def _lua_coverpage_filter(yaml: dict) -> str:
+    """Turabian-style cover page via OpenXML raw blocks."""
+    title = yaml.get("title", "").replace('"', '\\"')
+    subtitle = yaml.get("subtitle", "").replace('"', '\\"')
+    author = yaml.get("author", "").replace('"', '\\"')
+    course = yaml.get("course", "").replace('"', '\\"')
+    instructor = yaml.get("instructor", "").replace('"', '\\"')
+    date = yaml.get("date", "").replace('"', '\\"')
+
+    return _lua_bib_entry_xml() + f"""-- Cover page format (Turabian style)
+local meta_title = "{title}"
+local meta_subtitle = "{subtitle}"
+local meta_author = "{author}"
+local meta_course = "{course}"
+local meta_instructor = "{instructor}"
+local meta_date = "{date}"
+
+local function format_date(date_str)
+  local months = {{
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+  }}
+  local year, month, day = date_str:match("(%d+)-(%d+)-(%d+)")
+  if year and month and day then
+    local month_name = months[tonumber(month)]
+    if month_name then
+      return string.format("%s %d, %s", month_name, tonumber(day), year)
+    end
+  end
+  return date_str
+end
+
+function Meta(meta)
+  if meta.title and meta_title == "" then
+    meta_title = pandoc.utils.stringify(meta.title)
+  end
+  if meta.subtitle and meta_subtitle == "" then
+    meta_subtitle = pandoc.utils.stringify(meta.subtitle)
+  end
+  -- Placed by hand below, like the title; left in the metadata, pandoc
+  -- would also print it in the reference document's Subtitle style.
+  meta.subtitle = nil
+  if meta.author and meta_author == "" then
+    meta_author = pandoc.utils.stringify(meta.author)
+  end
+  if meta.course and meta_course == "" then
+    meta_course = pandoc.utils.stringify(meta.course)
+  end
+  if meta.instructor and meta_instructor == "" then
+    meta_instructor = pandoc.utils.stringify(meta.instructor)
+  end
+  if meta.date and meta_date == "" then
+    meta_date = pandoc.utils.stringify(meta.date)
+  end
+  meta.author = nil
+  meta.date = nil
+  meta.title = nil
+  meta.course = nil
+  meta.instructor = nil
+  return meta
+end
+
+function Pandoc(doc)
+  local new_blocks = {{}}
+
+  if meta_title and meta_title ~= "" then
+    -- Turabian: with a subtitle, the title line ends with a colon and the
+    -- subtitle takes the line below. A title typed with its own colon
+    -- keeps just the one.
+    local title_line = meta_title
+    if meta_subtitle ~= "" and not meta_title:match(":%s*$") then
+      title_line = meta_title .. ":"
+    end
+    table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:before="2400" w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:jc w:val="center"/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], title_line)))
+    if meta_subtitle ~= "" then
+      table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:jc w:val="center"/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], meta_subtitle)))
+    end
+  end
+
+  local gap_before_author = 4320
+  local first_info = true
+
+  if meta_author and meta_author ~= "" then
+    local spacing_before = first_info and gap_before_author or 0
+    first_info = false
+    table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:before="%d" w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:jc w:val="center"/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], spacing_before, meta_author)))
+  end
+
+  if meta_course and meta_course ~= "" then
+    local spacing_before = first_info and gap_before_author or 0
+    first_info = false
+    table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:before="%d" w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:jc w:val="center"/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], spacing_before, meta_course)))
+  end
+
+  if meta_instructor and meta_instructor ~= "" then
+    local spacing_before = first_info and gap_before_author or 0
+    first_info = false
+    table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:before="%d" w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:jc w:val="center"/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], spacing_before, meta_instructor)))
+  end
+
+  if meta_date and meta_date ~= "" then
+    local formatted_date = format_date(meta_date)
+    local spacing_before = first_info and gap_before_author or 0
+    first_info = false
+    table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:before="%d" w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:jc w:val="center"/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], spacing_before, formatted_date)))
+  end
+
+  local page_break_inserted = false
+  local in_bib = false
+  for i, block in ipairs(doc.blocks) do
+    if is_bib_heading(block) then
+      in_bib = true
+      if not page_break_inserted then
+        page_break_inserted = true
+      end
+      table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:pStyle w:val="Heading%d"/>
+    <w:pageBreakBefore/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], block.level, pandoc.utils.stringify(block))))
+    elseif in_bib and block.t == "Header" then
+      in_bib = false
+      table.insert(new_blocks, block)
+    elseif in_bib and block.t == "Para" then
+      table.insert(new_blocks, bib_entry_block(block))
+    else
+      if not page_break_inserted then
+        if block.t == "Header" or
+           (block.t == "Para" and #block.content > 0) or
+           block.t == "CodeBlock" or
+           block.t == "BulletList" or
+           block.t == "OrderedList" or
+           block.t == "Table" or
+           block.t == "BlockQuote" or
+           block.t == "RawBlock" then
+          table.insert(new_blocks, pandoc.RawBlock('openxml', [[
+<w:p>
+  <w:pPr>
+    <w:pageBreakBefore/>
+  </w:pPr>
+</w:p>]]))
+          page_break_inserted = true
+        end
+      end
+      table.insert(new_blocks, block)
+    end
+  end
+
+  if not page_break_inserted then
+    table.insert(new_blocks, pandoc.RawBlock('openxml', [[
+<w:p>
+  <w:pPr>
+    <w:pageBreakBefore/>
+  </w:pPr>
+</w:p>]]))
+  end
+
+  doc.blocks = new_blocks
+  return doc
+end"""
+
+
+def _lua_header_filter(yaml: dict) -> str:
+    """MLA-style header block via OpenXML raw blocks."""
+    title = yaml.get("title", "").replace('"', '\\"')
+    subtitle = yaml.get("subtitle", "").replace('"', '\\"')
+    author = yaml.get("author", "").replace('"', '\\"')
+    course = yaml.get("course", "").replace('"', '\\"')
+    instructor = yaml.get("instructor", "").replace('"', '\\"')
+    date = yaml.get("date", "").replace('"', '\\"')
+
+    return _lua_bib_entry_xml() + f"""-- MLA Header format
+local meta_title = "{title}"
+local meta_subtitle = "{subtitle}"
+local meta_author = "{author}"
+local meta_course = "{course}"
+local meta_instructor = "{instructor}"
+local meta_date = "{date}"
+
+local function format_date(date_str)
+  local months = {{
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+  }}
+  local year, month, day = date_str:match("(%d+)-(%d+)-(%d+)")
+  if year and month and day then
+    local month_name = months[tonumber(month)]
+    if month_name then
+      return string.format("%d %s %s", tonumber(day), month_name, year)
+    end
+  end
+  return date_str
+end
+
+function Meta(meta)
+  if meta.title and meta_title == "" then
+    meta_title = pandoc.utils.stringify(meta.title)
+  end
+  if meta.subtitle and meta_subtitle == "" then
+    meta_subtitle = pandoc.utils.stringify(meta.subtitle)
+  end
+  -- Placed by hand below, like the title; left in the metadata, pandoc
+  -- would also print it in the reference document's Subtitle style.
+  meta.subtitle = nil
+  if meta.author and meta_author == "" then
+    meta_author = pandoc.utils.stringify(meta.author)
+  end
+  if meta.course and meta_course == "" then
+    meta_course = pandoc.utils.stringify(meta.course)
+  end
+  if meta.instructor and meta_instructor == "" then
+    meta_instructor = pandoc.utils.stringify(meta.instructor)
+  end
+  if meta.date and meta_date == "" then
+    meta_date = pandoc.utils.stringify(meta.date)
+  end
+  meta.author = nil
+  meta.date = nil
+  meta.title = nil
+  meta.course = nil
+  meta.instructor = nil
+  return meta
+end
+
+function Pandoc(doc)
+  local new_blocks = {{}}
+
+  if meta_author and meta_author ~= "" then
+    table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], meta_author)))
+  end
+
+  if meta_instructor and meta_instructor ~= "" then
+    table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], meta_instructor)))
+  end
+
+  if meta_course and meta_course ~= "" then
+    table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], meta_course)))
+  end
+
+  if meta_date and meta_date ~= "" then
+    local formatted_date = format_date(meta_date)
+    table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], formatted_date)))
+  end
+
+  if meta_title and meta_title ~= "" then
+    -- MLA keeps title and subtitle on one line, joined by a colon.
+    local full_title = meta_title
+    if meta_subtitle ~= "" then
+      if meta_title:match(":%s*$") then
+        full_title = meta_title:gsub("%s*$", "") .. " " .. meta_subtitle
+      else
+        full_title = meta_title .. ": " .. meta_subtitle
+      end
+    end
+    table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:jc w:val="center"/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], full_title)))
+  end
+
+  local in_bib = false
+  for i, block in ipairs(doc.blocks) do
+    if is_bib_heading(block) then
+      in_bib = true
+      table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
+<w:p>
+  <w:pPr>
+    <w:pStyle w:val="Heading%d"/>
+    <w:pageBreakBefore/>
+  </w:pPr>
+  <w:r>
+    <w:t>%s</w:t>
+  </w:r>
+</w:p>]], block.level, pandoc.utils.stringify(block))))
+    elseif in_bib and block.t == "Header" then
+      in_bib = false
+      table.insert(new_blocks, block)
+    elseif in_bib and block.t == "Para" then
+      table.insert(new_blocks, bib_entry_block(block))
+    else
+      table.insert(new_blocks, block)
+    end
+  end
+
+  doc.blocks = new_blocks
+  return doc
+end"""
+
+
+def _generate_lua_filter(yaml: dict) -> str:
+    """Dispatch to the right Lua filter based on style: field."""
+    fmt = yaml.get("style", "")
+    if fmt == "chicago":
+        return _lua_coverpage_filter(yaml)
+    if fmt == "mla":
+        return _lua_header_filter(yaml)
+    return _lua_basic_filter()
+
+
+# ── DOCX post-processing ──────────────────────────────────────────────
+
+_EMPTY_HEADER_XML = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p>
+    <w:pPr>
+      <w:pStyle w:val="Header"/>
+    </w:pPr>
+  </w:p>
+</w:hdr>"""
+
+_EMPTY_FOOTER_XML = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p>
+    <w:pPr>
+      <w:pStyle w:val="Footer"/>
+    </w:pPr>
+  </w:p>
+</w:ftr>"""
+
+
+def _author_lastname(yaml: dict) -> str:
+    """Surname for the MLA running head.
+
+    Explicit lastname: wins; otherwise take the last whitespace-separated
+    token of author:. Shared by both export engines so the docx running
+    head and the Typst one can never disagree about the name.
+    """
+    lastname = yaml.get("lastname", "")
+    if lastname:
+        return lastname
+    parts = yaml.get("author", "").split()
+    return parts[-1] if parts else ""
+
+
+# Rough width of one character of 12pt Times, in twips, and the cell
+# padding the Table style adds on each side. Both are estimates -- there
+# is no font metric available here -- so the column algorithm below only
+# has to be roughly right, and errs toward giving a column more room
+# than it needs.
+_CHAR_TWIPS = 125
+_CELL_PAD_TWIPS = 216
+_TEXT_WIDTH_TWIPS = 9360  # us-letter less the 1in side margins
+
+
+def _column_widths(rows: list, total: int = _TEXT_WIDTH_TWIPS) -> list:
+    """Distribute table width by what each column actually holds.
+
+    pandoc sizes columns from the dash counts in the markdown separator
+    row, which is a drawing of the source rather than an instruction
+    about the output -- a row like
+
+        | ---- | ---- | ------ | -------------------------------- |
+
+    puts 83% of the page in the last column and leaves a "Date" heading
+    three characters wide, wrapping it to three lines.
+
+    So measure the content instead. Each column asks for enough room to
+    hold its widest cell, and at minimum enough for its longest single
+    word, so nothing breaks mid-word. Those requests usually exceed the
+    page, and the fair way to settle it is to fill the smallest first:
+    take the width evenly available, give any column asking for less
+    than that exactly what it asked for, and re-divide what is left
+    among the rest. Narrow columns end up at their natural size and the
+    prose column absorbs the remainder, which is what a person laying
+    the table out by hand would do.
+    """
+    n = max((len(r) for r in rows), default=0)
+    if not n:
+        return []
+    want, need = [0] * n, [0] * n
+    for row in rows:
+        for i, cell in enumerate(row[:n]):
+            longest_word = max((len(w) for w in cell.split()), default=1)
+            need[i] = max(need[i], longest_word)
+            want[i] = max(want[i], len(cell))
+    to_tw = lambda c: c * _CHAR_TWIPS + _CELL_PAD_TWIPS
+    need = [to_tw(max(3, c)) for c in need]
+    want = [max(nd, to_tw(w)) for nd, w in zip(need, want)]
+
+    out = [0] * n
+    remaining, left = total, sorted(range(n), key=lambda i: want[i])
+    while left:
+        share = remaining // len(left)
+        i = left[0]
+        if want[i] > share:
+            # Everything still unassigned wants more than its share, so
+            # split what is left in proportion to the asking.
+            tw = sum(want[j] for j in left) or 1
+            alloc = {j: max(need[j], remaining * want[j] // tw) for j in left}
+            # need is a floor, not a guarantee: one unbreakable word can
+            # be wider than the paper -- a bare URL, say -- and three of
+            # them would otherwise produce a table three pages wide.
+            # Scale back together and let the word break instead.
+            over = sum(alloc.values())
+            if over > remaining:
+                alloc = {j: max(1, v * remaining // over)
+                         for j, v in alloc.items()}
+            for j, v in alloc.items():
+                out[j] = v
+            remaining = 0
+            break
+        out[i] = want[i]
+        remaining -= want[i]
+        left.pop(0)
+    # Every column got what it asked for and there is page left over.
+    # pandoc sets the table to 100% width, so hand the slack to the
+    # widest column rather than leaving the grid and the table
+    # disagreeing about how wide the thing is.
+    if remaining > 0 and out:
+        out[out.index(max(out))] += remaining
+    return out
+
+
+def _cell_text_rows(table_xml: str) -> list:
+    """Plain text of each cell, row by row."""
+    rows = []
+    for tr in re.findall(r"<w:tr\b.*?</w:tr>", table_xml, re.S):
+        rows.append(["".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", tc))
+                     for tc in re.findall(r"<w:tc>.*?</w:tc>", tr, re.S)])
+    return rows
+
+
+def _autofit_tables(document_xml: bytes) -> bytes:
+    """Re-size every table's columns to fit their contents.
+
+    Nothing in the reference .docx can do this: the widths are direct
+    formatting written onto each table, and direct formatting wins over
+    a style.
+    """
+    def one(m):
+        tbl = m.group(0)
+        widths = _column_widths(_cell_text_rows(tbl))
+        if not widths:
+            return tbl
+        gi = iter(widths)
+        tbl = re.sub(r'<w:gridCol w:w="\d+"\s*/>',
+                     lambda _: '<w:gridCol w:w="%d"/>' % next(gi, widths[-1]), tbl)
+        ci = iter(widths * (len(_cell_text_rows(tbl)) + 1))
+        tbl = re.sub(r'<w:tcW w:type="dxa" w:w="\d+"\s*/>',
+                     lambda _: '<w:tcW w:type="dxa" w:w="%d"/>' % next(ci, widths[-1]),
+                     tbl)
+        return tbl
+
+    xml = document_xml.decode("utf-8")
+    xml = re.sub(r"<w:tbl>.*?</w:tbl>", one, xml, flags=re.S)
+    return xml.encode("utf-8")
+
+
+def _postprocess_docx(docx_path: str, yaml: dict) -> None:
+    """Strip headers/footers and replace {{LASTNAME}} in DOCX zip."""
+    fmt = yaml.get("style", "")
+    strip_headers = fmt != "mla"  # strip for chicago or blank
+    strip_footers = fmt == "mla"  # strip only for mla format
+
+    lastname = _author_lastname(yaml)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(docx_path, "r") as zin:
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                is_header = re.match(r"word/header\d*\.xml", item.filename)
+                is_footer = re.match(r"word/footer\d*\.xml", item.filename)
+
+                if item.filename == "word/document.xml":
+                    data = _autofit_tables(data)
+                elif strip_headers and is_header:
+                    data = _EMPTY_HEADER_XML
+                elif strip_footers and is_footer:
+                    data = _EMPTY_FOOTER_XML
+                elif is_header or is_footer:
+                    # Replace {{LASTNAME}} placeholder
+                    text = data.decode("utf-8")
+                    if lastname:
+                        text = text.replace("{{LASTNAME}} ", lastname + " ")
+                        text = text.replace("{{LASTNAME}}", lastname)
+                    else:
+                        text = text.replace("{{LASTNAME}} ", "")
+                        text = text.replace("{{LASTNAME}}", "")
+                    data = text.encode("utf-8")
+                zout.writestr(item, data)
+
+    with open(docx_path, "wb") as f:
+        f.write(buf.getvalue())
+
+
+# ── Typst export helpers ──────────────────────────────────────────────
+
+_MONTH_NAMES = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def _format_export_date(yaml: dict) -> str:
+    """Render date: for the cover page / MLA header.
+
+    Mirrors the two Lua format_date functions: Turabian writes
+    "January 1, 2026", MLA writes "1 January 2026". Anything that is not
+    YYYY-MM-DD passes through untouched, exactly as it does today.
+    """
+    raw = yaml.get("date", "")
+    m = re.search(r"(\d+)-(\d+)-(\d+)", raw)
+    if not m:
+        return raw
+    year, month, day = m.group(1), int(m.group(2)), int(m.group(3))
+    if not 1 <= month <= 12:
+        return raw
+    name = _MONTH_NAMES[month - 1]
+    if str(yaml.get("style", "")).strip().lower() == "mla":
+        return f"{day} {name} {year}"
+    return f"{name} {day}, {year}"
+
+
+def _typst_str(s: str) -> str:
+    """Quote a Python string as a Typst string literal."""
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+# Which .typ template renders which style. style: is the one key -- the
+# same key the docx path reads -- so a note declares its style once and
+# both engines honour it as far as each can.
+#
+# A note with no style: (or no frontmatter at all) gets folio.typ,
+# which is Turabian without the cover page: centred title, author and
+# date over a double-spaced body. That template is transcribed from
+# refs/*.docx and matches the LibreOffice render exactly, so an unstyled
+# note is the one case where the two engines still agree line for line.
+#
+# mla and chicago route to templates written to the style guides
+# instead, which the docx chain cannot reproduce -- those notes are
+# deliberately no longer at parity.
+_DEFAULT_TEMPLATE = "folio.typ"
+_TEMPLATES = {
+    "mla": "mla.typ",
+    "chicago": "turabian.typ",
+    "turabian": "turabian.typ",
+}
+
+
+def _template_name(yaml: dict) -> str:
+    """Filename of the .typ template that renders this note.
+
+    Anything unrecognised falls back to the default rather than failing:
+    a typo in style: should not cost a student their export.
+    """
+    key = str(yaml.get("style", "") or "").strip().lower()
+    return _TEMPLATES.get(key, _DEFAULT_TEMPLATE)
+
+
+_typst_flag_cache: dict = {}
+
+
+def _typst_supports(typst: str, flag: str) -> bool:
+    """Whether this typst's compile command accepts flag. Asked, once."""
+    key = (typst, flag)
+    if key not in _typst_flag_cache:
+        try:
+            r = subprocess.run([typst, "compile", "--help"], capture_output=True,
+                               encoding="utf-8", errors="replace", timeout=20,
+                               **_no_console())
+            _typst_flag_cache[key] = flag in r.stdout
+        except (OSError, subprocess.SubprocessError):
+            _typst_flag_cache[key] = False
+    return _typst_flag_cache[key]
+
+
+def _typst_font_args(typst: str) -> list:
+    """typst's font options: the bundled fonts, and on the deck nothing else.
+
+    Unless told otherwise typst reads every font on the machine before it
+    sets a word. On the deck that is ~2,000 files -- LibreOffice brings
+    most of them -- and on a Pi Zero 2 W it took 35 of a 200-paragraph
+    export's 45 seconds. Ignoring them took it to 0.4s with the same
+    output: the templates name the bundled De Gruyter faces first, and
+    typst's built-in fonts cover what those lack (code, Hebrew, a few
+    symbols) as well as the deck's system fonts did.
+
+    Not on the desktop. The default template's headings ask for Aptos,
+    which many Macs and Windows PCs have and the deck never does, so the
+    flag there would change how documents look, not just how fast they
+    render. And only where the installed typst knows the flag: a deck
+    that has not updated typst in a while must keep exporting.
+    """
+    if not _FONTS_DIR.is_dir():
+        return []
+    args = ["--font-path", str(_FONTS_DIR)]
+    if not _is_desktop() and _typst_supports(typst, "--ignore-system-fonts"):
+        args.append("--ignore-system-fonts")
+    return args
+
+
+def _typst_wrapper(yaml: dict, body_name: str) -> str:
+    """Source for the main .typ: configure the template, include the body.
+
+    Pure string generation -- no filesystem, no subprocess -- so the
+    template wiring stays testable without typst installed.
+    """
+    fields = [
+        ("title", yaml.get("title", "")),
+        ("subtitle", yaml.get("subtitle", "")),
+        ("author", yaml.get("author", "")),
+        ("course", yaml.get("course", "")),
+        ("instructor", yaml.get("instructor", "")),
+        ("date", _format_export_date(yaml)),
+        ("style", yaml.get("style", "")),
+        ("spacing", yaml.get("spacing", "") or _DEFAULT_SPACING),
+        ("lastname", _author_lastname(yaml)),
+    ]
+    args = "".join(f"  {k}: {_typst_str(v)},\n" for k, v in fields)
+    return (
+        '#import "folio.typ": conf\n'
+        "#show: conf.with(\n"
+        f"{args}"
+        ")\n"
+        f"#include {_typst_str(body_name)}\n"
+    )
+
+
+def _pdf_engine(yaml: dict, setting: str = "typst") -> str:
+    """Which engine renders PDF for this note: "typst" or "libreoffice".
+
+    Precedence, highest first:
+      1. FOLIO_PDF_ENGINE, for scripted A/B comparison runs
+      2. a spacing: the Typst template cannot express -- those name a
+         reference .docx (dg.double, quiz, ...), so only the LibreOffice
+         chain can honour them and the note must keep its current output
+      3. the Options setting
+      4. typst by default, but never when its binary is missing
+    """
+    env = _env("PDF_ENGINE").strip()
+    if env in ("typst", "libreoffice"):
+        return env
+    spacing = yaml.get("spacing", "")
+    if spacing and spacing not in _TYPST_SPACINGS:
+        return "libreoffice"
+    if setting == "libreoffice":
+        return "libreoffice"
+    return "typst" if detect_typst() else "libreoffice"
+
+
+# Headings that begin a reference list, however the writer capitalised
+# them. Matches _BIB_TITLES in the templates and is-bib-heading in the
+# Lua filters, which have done the same thing for the docx path since
+# the beginning.
+_BIB_HEADING_RE = re.compile(
+    r"^(#{1,6})\s*(bibliography|works\s+cited|references)\s*$",
+    re.IGNORECASE | re.MULTILINE)
+
+
+def _wrap_bibliography(markdown: str) -> str:
+    """Fence a hand-typed reference list so the template can style it.
+
+    Students type bibliographies far more often than they keep a .bib,
+    and a typed one is just paragraphs: it inherits the body's half-inch
+    *first-line* indent where a reference list needs a *hanging* one.
+
+    The fix has to happen here rather than in the template, because a
+    Typst show rule cannot reach forward from a heading to the content
+    following it. Setting par inside a `show par` rule does not affect
+    the paragraph being shown, and rebuilding the paragraph to change it
+    recurses until Typst gives up. Wrapping the entries in a labelled
+    div gives the template something it can actually select.
+
+    Everything from the heading to the next heading (or the end) is
+    taken as entries. Untouched if there is no such heading, if the
+    section is empty, or if it already carries a fence -- in each case
+    the writer's own markup wins.
+    """
+    m = _BIB_HEADING_RE.search(markdown)
+    if not m:
+        return markdown
+    start = m.end()
+    rest = markdown[start:]
+    nxt = re.search(r"^#{1,6}\s", rest, re.MULTILINE)
+    end = start + (nxt.start() if nxt else len(rest))
+    body = markdown[start:end]
+    if not body.strip() or ":::" in body:
+        return markdown
+    # Both attributes deliberately. The id becomes a <bibentries> label
+    # the Typst template can select; custom-style names a paragraph
+    # style the docx writer applies, which refs/*.docx defines with the
+    # hanging indent. One fence serves both engines.
+    return (markdown[:start]
+            + '\n\n::: {#bibentries custom-style="Bibliography"}\n'
+            + body.strip("\n") + "\n:::\n" + markdown[end:])
+
+
+def _strip_frontmatter(content: str) -> str:
+    """Drop the YAML frontmatter block, keeping the body.
+
+    The Typst path never needs pandoc to read the metadata -- Journal
+    parses it itself and passes it to the template as arguments. Handing
+    pandoc the block anyway only exposes the export to pandoc's strict
+    YAML parser, which rejects things Journal accepts happily. An
+    unquoted colon in a title is the common one:
+
+        title: Freedom and Slavery in Galatians: Conclusion
+
+    YAML reads that second colon as a nested mapping and refuses the
+    whole document; Journal's own parser splits on the first colon and
+    gets the right answer. Academic titles are full of colons, so this
+    would otherwise fail routinely.
+    """
+    m = re.match(r"^---\n(.*?)\n---[ \t]*\n?", content, re.DOTALL)
+    return content[m.end():] if m else content
+
+
+# Citation style implied by a note's style:, used when it names no csl:
+# of its own. Without this pandoc falls back to its built-in
+# chicago-author-date, so a Turabian note asking for footnotes quietly
+# got "(Smith 2020)" instead -- a plausible-looking document in the wrong
+# style, which is the worst way to be wrong.
+_DEFAULT_CSLS = {
+    "chicago": "chicago-notes-bibliography.csl",
+    "turabian": "chicago-notes-bibliography.csl",
+    "mla": "modern-language-association.csl",
+}
+
+
+def _default_csl_path(yaml: dict) -> Optional[Path]:
+    """Bundled CSL for this note's style:, or None."""
+    name = _DEFAULT_CSLS.get(str(yaml.get("style", "")).strip().lower())
+    if not name:
+        return None
+    p = _CSL_DIR / name
+    return p if p.is_file() else None
+
+
+# Pandoc citation keys: begin with a letter, digit or underscore, then
+# alphanumerics and internal punctuation. Deliberately greedy -- an
+# over-matched key costs one unused entry in the filtered bibliography,
+# an under-matched one loses a citation.
+# citeproc parses the whole bibliography before rendering anything, and
+# a writerdeck is slow. Three times the plain budget when a note cites,
+# because the failure it prevents -- a timeout partway through -- costs
+# the export entirely.
+_PANDOC_TIMEOUT = 60
+
+# Citing notes run pandoc under the memory-saving GC flags, which are
+# several times slower, on hardware that is already slow. The cap exists
+# to catch a hang, not to bound honest work.
+_PANDOC_CITE_TIMEOUT = 600
+
+# Every progress notification is shown for as long as the step it
+# describes is allowed to take. A message that expires first is worse
+# than none: the screen goes quiet while the work continues, and there
+# is nothing left to distinguish "still going" from "died silently".
+# A writerdeck is slow enough that this happens on ordinary exports,
+# not just the pathological ones.
+_PROGRESS_SHOWN = 900
+
+# The renderer runs immediately after pandoc, so on a citing export it
+# starts on a machine that has just spent minutes thrashing swap. 120s is
+# a fair budget for a healthy system and a poor one here: typst took 45s
+# of it on a note that had just put the deck through four minutes of
+# pandoc, and a longer note would not have made it. The cap is meant to
+# catch a hang, not to punish a document for being long.
+_RENDER_TIMEOUT = 120
+_RENDER_CITE_TIMEOUT = 600
+
+_CITEKEY_RE = re.compile(r"@([A-Za-z0-9_][A-Za-z0-9_:.#$%&+?<>~/-]*)")
+
+# Blocks that carry no key of their own but that entries may depend on.
+_BIB_GLOBALS = ("string", "preamble")
+
+
+def _cited_keys(markdown: str) -> set:
+    """Citation keys referenced anywhere in a note."""
+    return {k.rstrip(".,;:") for k in _CITEKEY_RE.findall(markdown)}
+
+
+def _bib_blocks(text: str) -> list:
+    """Split a .bib into (kind, key, source) blocks.
+
+    kind is the entry type lowercased; key is None for @string and
+    @preamble. Brace matching rather than line matching: a BibTeX entry
+    spans as many lines as it likes, and splitting on lines beginning
+    with @ truncates any entry whose fields contain one.
+    """
+    blocks, i, n = [], 0, len(text)
+    while True:
+        at = text.find("@", i)
+        if at < 0:
+            break
+        m = re.match(r"@\s*([A-Za-z]+)\s*([{(])", text[at:])
+        if not m:
+            i = at + 1
+            continue
+        kind = m.group(1).lower()
+        # Match only the delimiter the entry actually opened with.
+        # BibTeX accepts @entry{...} or @entry(...), but once one is
+        # chosen the other is ordinary text -- and prose is full of
+        # unbalanced parentheses. Counting both made an abstract
+        # containing "(" without its ")" swallow the remaining 710KB of
+        # an 800-entry library as one entry.
+        #
+        # Quote-delimited values are left alone for the same reason:
+        # tracking them adds failure modes and the delimiters balance
+        # regardless.
+        opener = m.group(2)
+        closer = "}" if opener == "{" else ")"
+        depth, j = 0, at + m.end() - 1
+        while j < n:
+            c = text[j]
+            if c == "\\":
+                j += 2
+                continue
+            if c == opener:
+                depth += 1
+            elif c == closer:
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        body = text[at:j]
+        key = None
+        if kind not in _BIB_GLOBALS:
+            km = re.match(r"@\s*[A-Za-z]+\s*[{(]\s*([^,\s}]+)", body)
+            key = km.group(1) if km else None
+        blocks.append((kind, key, body))
+        i = j
+    return blocks
+
+
+def _filter_bib(text: str, keys: set) -> Optional[str]:
+    """A .bib holding only the entries `keys` needs, or None to give up.
+
+    citeproc parses the whole bibliography into memory before it renders
+    anything, so an 800-entry library costs the same whether a note
+    cites four sources or four hundred. On a 512MB writerdeck that is
+    the difference between an export and an OOM kill.
+
+    Returns None -- meaning "use the original" -- if anything about the
+    parse looks unreliable: a key that was found in the full file but
+    not in the filtered one, or a file this scanner did not understand.
+    Silently dropping a source is far worse than the memory.
+    """
+    blocks = _bib_blocks(text)
+    if not blocks:
+        return None
+    by_key = {}
+    for kind, key, body in blocks:
+        if key:
+            by_key.setdefault(key, body)
+            by_key.setdefault(key.lower(), body)
+
+    # crossref and xdata name further entries, transitively.
+    wanted, queue = set(), [k for k in keys]
+    while queue:
+        k = queue.pop()
+        body = by_key.get(k) or by_key.get(k.lower())
+        if body is None or k in wanted:
+            continue
+        wanted.add(k)
+        for ref in re.findall(r"(?:crossref|xdata)\s*=\s*[{\"]([^}\"]+)",
+                              body, re.I):
+            queue.extend(r.strip() for r in ref.split(","))
+
+    if not wanted:
+        return None
+
+    out = []
+    for kind, key, body in blocks:
+        if kind in _BIB_GLOBALS or (key and (
+                key in wanted or key.lower() in {w.lower() for w in wanted})):
+            out.append(body)
+    result = "\n\n".join(out) + "\n"
+
+    # Safety net: every key that exists in the original must survive.
+    kept = {k for _, k, _ in _bib_blocks(result) if k}
+    for k in keys:
+        present = k in by_key or k.lower() in by_key
+        if present and k not in kept and k.lower() not in {x.lower() for x in kept}:
+            return None
+    return result
+
+
+# Fields no citation style renders, and the bulk of a Zotero export by
+# volume: scraped abstracts, local file paths, keyword dumps. In this
+# library they account for over a thousand fields across 800 entries.
+#
+# Dropping them does not save memory -- measured at 0MB, since entry
+# filtering has already cut the file to a few KB -- but it halves the
+# time citeproc spends parsing what is left, and on a writerdeck that is
+# the part a person waits through.
+#
+# Deliberately excludes shorttitle, which Chicago's shortened notes
+# render, and annotation, which an annotated-bibliography style renders.
+# The set is chosen to be safe under any CSL, not just the ones used here.
+_BIB_NOISE_FIELDS = ("abstract", "file", "keywords")
+_BIB_NOISE_RE = re.compile(
+    r"(?P<lead>[,{]\s*)(?:" + "|".join(_BIB_NOISE_FIELDS) + r")\s*=\s*",
+    re.IGNORECASE)
+
+
+def _bib_value_end(text: str, i: int) -> Optional[int]:
+    """Index just past the BibTeX field value starting at i, or None.
+
+    Handles brace-delimited, quote-delimited, and bare values, treating a
+    backslash as escaping the next character -- which is exactly what the
+    pathological abstracts need, since they are full of \\$ and \\{.
+    Returns None for an unterminated value so the caller can leave the
+    field alone rather than truncate the file.
+    """
+    n = len(text)
+    if i >= n:
+        return None
+    if text[i] == "{":
+        depth = 0
+        while i < n:
+            c = text[i]
+            if c == "\\":
+                i += 2
+                continue
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+            i += 1
+        return None
+    if text[i] == '"':
+        i += 1
+        while i < n:
+            if text[i] == "\\":
+                i += 2
+                continue
+            if text[i] == '"':
+                return i + 1
+            i += 1
+        return None
+    while i < n and text[i] not in ",}":
+        i += 1
+    return i
+
+
+def _strip_bib_noise(text: str) -> tuple:
+    """Remove non-rendering fields from BibTeX source.
+
+    Returns (cleaned_text, fields_removed). A field whose value cannot be
+    terminated is skipped rather than removed, so malformed input is
+    passed through unchanged instead of being corrupted further.
+    """
+    out = []
+    pos = removed = 0
+    while True:
+        m = _BIB_NOISE_RE.search(text, pos)
+        if not m:
+            out.append(text[pos:])
+            break
+        end = _bib_value_end(text, m.end())
+        if end is None:
+            out.append(text[pos:m.end()])
+            pos = m.end()
+            continue
+        out.append(text[pos:m.start()])
+        # Take the *leading* separator with the field and leave the
+        # trailing one in place. Eating the trailing comma instead would
+        # strip the separator the next field needs to be recognised, so a
+        # run of noise fields -- abstract, file, keywords back to back, as
+        # Zotero writes them -- would only be stripped alternately.
+        if m.group("lead")[0] == "{":
+            # Field is first in the entry: keep the brace, and here the
+            # trailing separator is the redundant one.
+            out.append("{")
+            while end < len(text) and text[end] in " \t":
+                end += 1
+            if end < len(text) and text[end] == ",":
+                end += 1
+        pos = end
+        removed += 1
+    return "".join(out), removed
+
+
+# GHC runtime flags that buy peak memory with time. pandoc's default
+# copying collector wants roughly twice the live heap; rendering a
+# 2800-word note with citations peaked at 172MB on a 512MB writerdeck and
+# was killed, while the same command under these flags completed. -c
+# selects the compacting collector, -A2m shrinks the allocation area,
+# -F1.3 limits speculative heap growth.
+#
+# Tuned rather than guessed, three runs each on the note that failed:
+#
+#     default          126 MB  0.11s
+#     -c               123 MB  0.13s
+#     -c -A4m          120 MB  0.15s
+#     -c -A2m -F1.3    114 MB  0.28s   <- here
+#     -c -A1m -F1.1    113 MB  0.53s
+#
+# The last row was shipped first and is a bad trade: one further
+# megabyte for twice the runtime. On a writerdeck that time is spent
+# thrashing zram, which makes the whole machine crawl -- keystrokes
+# included -- so the aggressive setting bought survival by taking the
+# device away for the duration.
+#
+# Not every build enables -rtsopts, and one that does not *fails* when
+# handed +RTS rather than ignoring it. Rather than probe -- which costs a
+# whole pandoc start-up, seconds on the hardware that needs this most --
+# the export runs with them and retries without if pandoc objects. The
+# rejection is immediate, so the retry is close to free, and the common
+# case pays nothing at all.
+_PANDOC_RTS = ("+RTS", "-c", "-A2m", "-F1.3", "-RTS")
+
+
+def _rts_rejected(result) -> bool:
+    """True if pandoc refused the runtime flags rather than the work."""
+    return result.returncode != 0 and "RTS" in (result.stderr or "")
+
+
+def _bib_openers(text: str) -> list:
+    """Every entry key in a .bib, by flat scan.
+
+    Independent of _bib_blocks' brace matching on purpose: it exists to
+    check that pass's work, and a check sharing the bug it looks for is
+    no check at all.
+    """
+    return re.findall(r"@\s*[A-Za-z]+\s*[{(]\s*([^,\s}]+)", text)
+
+
+def _narrow_bib(bib_src: Path, markdown: str, tmp_dir) -> Path:
+    """Path to a bibliography holding only what this note cites.
+
+    Falls back to the original on any doubt -- an unreadable file, a
+    parse that lost a key, or a filter that saved nothing worth the
+    risk.
+    """
+    try:
+        text = Path(bib_src).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return bib_src
+    keys = _cited_keys(markdown)
+    if not keys:
+        return bib_src
+    small = _filter_bib(text, keys)
+    if small:
+        # Strip after filtering rather than before: a handful of entries
+        # to scan instead of eight hundred.
+        small, _ = _strip_bib_noise(small)
+    else:
+        # The filter gave up, so the whole library is about to reach
+        # pandoc -- which is exactly when memory is tightest. Stripping
+        # is still worth doing there (129MB -> 117MB, a quarter off the
+        # parse) and is a separate, simpler pass: it removes named
+        # fields and never reorders or drops an entry.
+        #
+        # Verified rather than assumed. Every entry opener present
+        # before must be present after, checked with a scan that does
+        # not rely on the brace matching _filter_bib uses -- otherwise a
+        # parser bug would validate its own damage.
+        stripped, removed = _strip_bib_noise(text)
+        if not removed or _bib_openers(stripped) != _bib_openers(text):
+            return bib_src
+        small = stripped
+    if len(small) >= len(text) * 0.9:
+        return bib_src
+    try:
+        dest = Path(tmp_dir) / "cited.bib"
+        dest.write_text(small, encoding="utf-8")
+        return dest
+    except OSError:
+        return bib_src
+
+
+def _resolve_csl_path(yaml: dict, vault_dir: Path) -> Optional[Path]:
+    """Locate the .csl for this note, or None.
+
+    An explicit csl: always wins -- a vault that has curated its own
+    style must keep it. Only when the note names none does the style:
+    default apply.
+
+    Tries the literal value, then the same name relative to the vault and
+    to vault/sources -- frontmatter often carries an absolute path from
+    whichever machine wrote it, which will not exist on the other.
+    """
+    val = (yaml.get("csl") or "").strip()
+    if not val:
+        return _default_csl_path(yaml)
+    name = Path(val).name
+    for cand in (Path(val).expanduser(), vault_dir / val,
+                 vault_dir / "sources" / name, vault_dir / name):
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    # Named but not found -- on another machine, say. Better the style's
+    # own default than pandoc's unrelated one.
+    return _default_csl_path(yaml)
+
+
+def _initial_pdf_engine(cfg: dict) -> str:
+    """Which PDF engine a device starts on, given its saved config.
+
+    An explicit choice always wins. Without one, the presence of a config
+    file is the tell: it means the device was set up before this setting
+    existed, so it has been exporting through LibreOffice all along --
+    possibly in someone else's hands, somewhere we cannot reach to
+    support. Leave those exactly as they are. Silently switching a
+    working device's export engine on update is how it stops working.
+
+    Only a genuinely fresh install starts on typst.
+
+    None of that applies to the desktop wrapper, which has no such
+    history: it is new, it bundles typst, and it does not bundle
+    LibreOffice -- which a student's laptop is unlikely to have at all.
+    Worse, the heuristic misfires there. A config file appears as soon as
+    anyone picks a vault or a theme, so a wrapper install would start on
+    typst and then quietly switch to LibreOffice on its second launch.
+    """
+    engine = cfg.get("pdf_engine")
+    if engine in PDF_ENGINES:
+        return engine
+    if _is_desktop():
+        return "typst"
+    return "libreoffice" if _config_path().exists() else "typst"
+
+
+def _resolve_bib_path(yaml: dict, vault_dir: Path) -> Optional[Path]:
+    """Locate the .bib named by bibliography: in the frontmatter.
+
+    Tries the literal value (absolute, then relative to the vault) before
+    falling back to the same vault-wide search the citation picker uses,
+    so a bare `bibliography: true` still finds the vault's .bib.
+    """
+    val = (yaml.get("bibliography") or "").strip()
+    if val:
+        for cand in (Path(val).expanduser(), vault_dir / val):
+            try:
+                if cand.is_file():
+                    return cand
+            except OSError:
+                continue
+    found = _find_bib_file(vault_dir)
+    return found if found and found.is_file() else None
+
+
+# ════════════════════════════════════════════════════════════════════════
+#  Helper: fuzzy filter
+# ════════════════════════════════════════════════════════════════════════
+
+
+def _match_rank(query: str, name: str) -> Optional[int]:
+    """How well a typed query matches a name; lower is better, None is no.
+
+    0  the name starts with it              "ve"  -> Version history
+    1  a later word starts with it          "syl" -> 2627.h.12.syllabus
+    2  it appears inside a word             "ve"  -> Save
+    3  it spells the words' initials        "vh"  -> Version history
+
+    Words are runs of letters or of digits, so a note's dots, dashes and
+    folder slashes separate words as spaces do, and so does the join in a
+    citekey: "1943" and "abol" both start words in lewis1943abolition. A query with spaces
+    matches when every part does ("barfield theory" finds
+    commonplace.barfield.theory), ranked by its weakest part.
+
+    Nothing looser. The searches used to score every substring alike --
+    so ties fell back to alphabetical or storage order, and "ve" put Save
+    above Version history -- and let near-misses in besides, offering
+    names that did not contain the letters at all.
+    """
+    q = query.strip().lower()
+    n = name.lower()
+    if not q:
+        return 0
+    if n.startswith(q):
+        return 0
+    if q in n:
+        at_word = any(n.startswith(q, m.start())
+                      for m in re.finditer(r"[a-z]+|[0-9]+", n))
+        return 1 if at_word else 2
+    parts = q.split()
+    if len(parts) > 1:
+        ranks = [_match_rank(p, name) for p in parts]
+        if all(r is not None and r <= 2 for r in ranks):
+            return max(1, max(ranks))
+        return None
+    initials = "".join(w[0] for w in re.findall(r"[a-z]+|[0-9]+", n))
+    if len(q) > 1 and initials.startswith(q):
+        return 3
+    return None
+
+
+def _ranked(items, query: str, key) -> list:
+    """items that match query, best first; ties keep the given order."""
+    if not query.strip():
+        return list(items)
+    hits = []
+    for i, item in enumerate(items):
+        rank = _match_rank(query, key(item))
+        if rank is not None:
+            hits.append((rank, i, item))
+    hits.sort(key=lambda h: (h[0], h[1]))
+    return [item for _, _, item in hits]
+
+
+def fuzzy_filter(bib_entries: list[BibEntry], query: str) -> list[BibEntry]:
+    return _ranked(bib_entries, query, lambda e: e.citekey)
+
+
+def fuzzy_filter_entries(entries: list[Entry], query: str) -> list[Entry]:
+    # Most recently modified first among equal matches, as the list is.
+    return _ranked(entries, query, lambda e: e.name)
+
+
+# ════════════════════════════════════════════════════════════════════════
+#  .bib parser (lightweight)
+# ════════════════════════════════════════════════════════════════════════
+
+
+def parse_bib_lightweight(text: str) -> list[BibEntry]:
+    """Extract citekeys from .bib file."""
+    entries = []
+    for m in re.finditer(r"@\w+\s*\{([^,\s]+)", text):
+        citekey = m.group(1).strip()
+        if citekey:
+            entries.append(BibEntry(citekey=citekey))
+    return entries
+
+
+def _find_bib_file(vault_dir: Path) -> Optional[Path]:
+    """Find a .bib file, searching sources/ dirs then recursively."""
+    def _valid(p: Path) -> bool:
+        return not p.name.startswith("._") and ".Trash" not in p.parts
+
+    # Check vault_dir/sources/ first
+    sources_dir = vault_dir / "sources"
+    if sources_dir.is_dir():
+        for p in sorted(sources_dir.glob("*.bib")):
+            if _valid(p):
+                return p
+    # Search recursively
+    for p in sorted(vault_dir.rglob("*.bib")):
+        if _valid(p):
+            return p
+    return None
+
+
+def _load_bib_entries(vault_dir: Path) -> tuple[list[BibEntry], Optional[Path], float, str]:
+    """Load bib entries, returning (entries, path, mtime, error)."""
+    bib_path = _find_bib_file(vault_dir)
+    if not bib_path:
+        return [], None, 0.0, "no_file"
+    if not bib_path.exists():
+        return [], bib_path, 0.0, "not_exists"
+    try:
+        text = bib_path.read_text(encoding="utf-8")
+        entries = parse_bib_lightweight(text)
+        if not entries:
+            return [], bib_path, 0.0, "no_entries"
+        return entries, bib_path, bib_path.stat().st_mtime, ""
+    except Exception as exc:
+        return [], bib_path, 0.0, str(exc)
+
+
+def _aspell_argv(*args: str) -> list:
+    """The aspell command line, pointed at the bundled copy when there is one.
+
+    The desktop app ships aspell and its English dictionaries in aspell/
+    beside this script, because a student's Mac or PC has no aspell to
+    find. aspell looks its dictionaries up in directories compiled into the
+    binary -- paths on the machine that built it -- so the bundled copy is
+    told where they really are. Its personal word list goes in the home
+    directory, as the system aspell's does: Windows sets no HOME for it to
+    find on its own.
+
+    A source checkout has no aspell/ directory, so the deck runs the system
+    aspell, as it always has.
+
+    --encoding=utf-8 always, bundled or not. Left to itself aspell takes
+    its encoding from the locale, and where there is no UTF-8 locale --
+    always on Windows, and on a deck whose session sets none -- it reads
+    Folio's UTF-8 as Latin-1: every curly quote or accented letter came
+    back as a broken byte sequence, the UTF-8 decode of aspell's answer
+    raised, and spell check died without a word. Any essay pasted from
+    Word or Obsidian has curly quotes, so on Windows that was nearly every
+    essay.
+    """
+    root = _APP_DIR / "aspell"
+    exe = root / "bin" / ("aspell.exe" if sys.platform == "win32" else "aspell")
+    if exe.is_file():
+        data = root / "lib" / "aspell-0.60"
+        return [str(exe), f"--data-dir={data}", f"--dict-dir={data}",
+                f"--home-dir={Path.home()}", "--encoding=utf-8", *args]
+    return ["aspell", "--encoding=utf-8", *args]
+
+
+class SpellCheckError(Exception):
+    """aspell could not check the text. The message is for the user."""
+
+
+async def _aspell_run(args, text: str) -> str:
+    """Run aspell with text on stdin and return what it printed.
+
+    Raises SpellCheckError rather than returning nothing, because nothing
+    is what a clean document looks like: an aspell that could not start,
+    or could not find its dictionaries, used to report "No misspellings
+    found." aspell's own complaint goes to folio.log.
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *_aspell_argv(*args),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            **_no_console(),
+        )
+        out, err = await proc.communicate(input=text.encode("utf-8"))
+    except FileNotFoundError:
+        raise SpellCheckError(
+            "aspell not found — install it to use spell check.") from None
+    except OSError as exc:
+        raise SpellCheckError(
+            f"Spell check could not start aspell: {exc.strerror or exc}") from None
+    if proc.returncode != 0:
+        lines = err.decode("utf-8", errors="replace").strip().splitlines()
+        detail = lines[-1] if lines else f"aspell exited with status {proc.returncode}"
+        print(f"aspell {' '.join(args)} failed ({proc.returncode}): "
+              f"{err.decode('utf-8', errors='replace').strip()}", file=sys.stderr)
+        raise SpellCheckError(f"Spell check failed: {detail[:70]}")
+    return out.decode("utf-8", errors="replace")
+
+
+async def _spell_check(text: str, lang: str):
+    """(misspelled words, {lowercased word: suggestions}) for text.
+
+    Suggestions are a nicety: if that second pass fails, the misspellings
+    are still returned, just without suggestions.
+    """
+    out = await _aspell_run(("list", f"--lang={lang}"), text)
+    misspelled = sorted(set(w for w in out.splitlines() if w.strip()))
+    suggestions = {}
+    if not misspelled:
+        return misspelled, suggestions
+    try:
+        # Each word behind "^", which tells -a mode to check the rest of
+        # the line as text: a word that began with one of its command
+        # characters (*, &, @, #, ...) would otherwise be obeyed.
+        out = await _aspell_run(("-a", f"--lang={lang}"),
+                                "".join(f"^{w}\n" for w in misspelled))
+    except SpellCheckError:
+        return misspelled, suggestions
+    for line in out.splitlines():
+        if line.startswith("&"):
+            parts = line.split()
+            raw = line.split(":", 1)[1] if ":" in line else ""
+            suggestions[parts[1].lower()] = [
+                w.strip() for w in raw.split(",") if w.strip()]
+        elif line.startswith("#"):
+            parts = line.split()
+            if len(parts) >= 2:
+                suggestions[parts[1].lower()] = []
+    return misspelled, suggestions
+
+
+def _aspell_dicts():
+    """Installed aspell dictionary names, or [] when unavailable."""
+    try:
+        r = subprocess.run(_aspell_argv("dump", "dicts"),
+                           capture_output=True, encoding="utf-8",
+                           errors="replace", timeout=5, **_no_console())
+        if r.returncode == 0:
+            return sorted(set(r.stdout.split()))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return []
+
+
+def _extract_headings(text):
+    """ATX headings as (line_index, level, title), skipping fenced code
+    blocks (``` or ~~~) so '#' comments inside code aren't picked up."""
+    out = []
+    in_fence = False
+    for i, line in enumerate(text.split("\n")):
+        stripped = line.lstrip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = re.match(r"(#{1,6})\s+(.*)", line)
+        if m:
+            out.append((i, len(m.group(1)), m.group(2).strip()))
+    return out
+
+
+def _no_console() -> dict:
+    """subprocess kwargs that stop Windows flashing a console window.
+
+    A windowed build exists precisely so the user never sees a terminal,
+    and every shell-out is a chance to break that promise for a frame.
+    No-op on POSIX.
+    """
+    if sys.platform == "win32":
+        # Fall back to the documented Win32 value rather than to 0: a 0
+        # here means "no flag at all", which is silent failure -- the
+        # console flashes and nothing indicates why.
+        flag = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        return {"creationflags": flag}
+    return {}
+
+
+def _para_count(text):
+    """Count paragraphs in text (excluding YAML frontmatter)."""
+    body = re.sub(r"^---\n.*?\n---\n?", "", text, count=1, flags=re.DOTALL)
+    return sum(1 for p in re.split(r"\n\s*\n", body) if p.strip())
+
+
+def _word_count(text):
+    """Count words in text (excluding YAML frontmatter)."""
+    body = re.sub(r"^---\n.*?\n---\n?", "", text, count=1, flags=re.DOTALL)
+    return len(body.split())
+
+
+def _list_continuation(line):
+    """Smart-list-continuation rule for a logical line.
+
+    Returns:
+      None            -- not a list item; Enter should insert a plain newline.
+      (True, indent)  -- an *empty* list item (marker only); Enter should wipe
+                         the marker and exit the list.
+      (False, prefix) -- a list item with content; Enter should start the next
+                         item with `prefix` (indent + marker, number bumped,
+                         tasks reset to unchecked).
+    """
+    # Task item (bullet + checkbox) -- check before the plain-bullet rule.
+    m = re.match(r"^(\s*)([-*+])\s+\[[ xX]\]\s*(.*)$", line)
+    if m:
+        indent, bullet, content = m.groups()
+        if content.strip() == "":
+            return (True, indent)
+        return (False, f"{indent}{bullet} [ ] ")
+    # Bullet item (requires whitespace after the marker, so "---" / "-" don't match).
+    m = re.match(r"^(\s*)([-*+])\s+(.*)$", line)
+    if m:
+        indent, bullet, content = m.groups()
+        if content.strip() == "":
+            return (True, indent)
+        return (False, f"{indent}{bullet} ")
+    # Numbered item ("1. " or "1) ").
+    m = re.match(r"^(\s*)(\d+)([.)])\s+(.*)$", line)
+    if m:
+        indent, num, sep, content = m.groups()
+        if content.strip() == "":
+            return (True, indent)
+        return (False, f"{indent}{int(num) + 1}{sep} ")
+    return None
+
+
+def _friendly_time(when: datetime) -> str:
+    """A snapshot time as a person would say it, in local time."""
+    local = when.astimezone()
+    clock = (f"{local.hour % 12 or 12}:{local.minute:02d} "
+             f"{'AM' if local.hour < 12 else 'PM'}")
+    days = (datetime.now().date() - local.date()).days
+    if days == 0:
+        return f"Today {clock}"
+    if days == 1:
+        return f"Yesterday {clock}"
+    if 1 < days < 7:
+        return f"{local.strftime('%A')} {clock}"
+    return f"{local.day} {local.strftime('%b')} {clock}"
+
+
+# ════════════════════════════════════════════════════════════════════════
+#  Application
+# ════════════════════════════════════════════════════════════════════════
+
+
+_FRONTMATTER_PROPS = ["title", "subtitle", "author", "instructor", "course", "date", "spacing", "style"]
+
+
+# ════════════════════════════════════════════════════════════════════════
+#  Entry point
+# ════════════════════════════════════════════════════════════════════════
+
+
+def _env(name: str, default: str = "") -> str:
+    """An app environment variable, honouring the pre-Folio spelling.
+
+    FOLIO_VAULT is the name now; JOURNAL_VAULT still works. These live
+    in people's shell profiles and launcher scripts, where a rename is a
+    silent breakage rather than an error -- the variable simply stops
+    being read and the app quietly does something else.
+    """
+    return (os.environ.get("FOLIO_" + name)
+            or os.environ.get("JOURNAL_" + name)
+            or default)
+
+
+def _is_desktop() -> bool:
+    """True when Folio is running inside the desktop wrapper.
+
+    The wrapper sets FOLIO_HOST; the deck does not. This gates the parts of
+    the UI that only mean something on the device -- shutting the machine
+    down, the Wi-Fi picker, the console font, grabbing the framebuffer --
+    so a student on a laptop is not offered controls that do nothing.
+    """
+    return _env("HOST") == "desktop"
+
+
+def _open_externally(path) -> bool:
+    """Hand a file to the desktop's default application."""
+    if sys.platform == "darwin":
+        cmd = ["open", str(path)]
+    elif sys.platform == "win32":
+        cmd = ["cmd", "/c", "start", "", str(path)]
+    else:
+        cmd = ["xdg-open", str(path)]
+    try:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _reveal_in_file_manager(path) -> bool:
+    """Show a file in the desktop's file manager, selected.
+
+    Linux has no standard "reveal" verb, so it opens the containing folder
+    instead -- close enough, and better than nothing.
+    """
+    if sys.platform == "darwin":
+        cmd = ["open", "-R", str(path)]
+    elif sys.platform == "win32":
+        # The comma is part of the syntax, not a separator. explorer also
+        # exits non-zero on success, so its status is not worth reading.
+        cmd = ["explorer", "/select,%s" % path]
+    else:
+        cmd = ["xdg-open", str(Path(path).parent)]
+    try:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _config_root(name: str) -> Path:
+    """Per-platform config directory for an application name.
+
+    Windows has no ~/.config convention; %APPDATA% is the per-user
+    application data location, and it roams with the profile.
+    """
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA")
+        root = Path(base) if base else Path.home() / "AppData" / "Roaming"
+        return root / name
+    return Path.home() / ".config" / name
+
+
+def _config_path() -> Path:
+    """Where config.json lives."""
+    return _config_root("folio") / "config.json"
+
+
+def _legacy_config_path() -> Path:
+    """Where it lived when the app was called Journal.
+
+    Read once, on the first run after the rename, and then left alone --
+    never written to, never deleted. A device that rolls back to an
+    older build finds its configuration exactly where it left it.
+    """
+    return _config_root("journal") / "config.json"
+
+
+def _migrate_config() -> None:
+    """Copy a pre-Folio config into place, once.
+
+    Renaming the config directory without this would silently orphan
+    every configured device: the app would find no config, decide it was
+    a fresh install, and create an empty vault beside the real one. The
+    writing would still be on disk, and the writer would have no way to
+    know that.
+
+    Best effort throughout. If the copy cannot be written, _load_config
+    still reads the old file, so the worst case is doing this again next
+    launch rather than losing anything.
+    """
+    new, old = _config_path(), _legacy_config_path()
+    try:
+        if new.exists() or not old.is_file():
+            return
+        new.parent.mkdir(parents=True, exist_ok=True)
+        new.write_text(old.read_text(encoding="utf-8"), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _load_config() -> dict:
+    _migrate_config()
+    # The old path is still read directly, not just migrated from, so a
+    # config that could not be copied -- read-only home, full disk --
+    # keeps working rather than reverting the device to a first run.
+    for p in (_config_path(), _legacy_config_path()):
+        try:
+            if p.exists():
+                return json.loads(p.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+    return {}
+
+
+def _save_config(cfg: dict) -> None:
+    p = _config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+
+def _default_vault() -> Path:
+    """The vault to create when there is no config yet.
+
+    ~/Documents is present and backed up on every platform we target, and
+    on machines signed into iCloud Drive or OneDrive it is often synced
+    already -- which is as much backup as this app needs to arrange.
+    """
+    return Path.home() / "Documents" / "Journal"

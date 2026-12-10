@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
 import folio
+import folio_core
 from folio import (
     Entry, BibEntry, VaultStorage, fuzzy_filter, fuzzy_filter_entries,
     parse_bib_lightweight, _find_bib_file, _load_bib_entries,
@@ -232,12 +233,12 @@ def test_parse_yaml_frontmatter():
 def test_resolve_reference_doc():
     with tempfile.TemporaryDirectory() as tmpdir:
         import folio
-        orig_refs = folio._REFS_DIR
+        orig_refs = folio_core._REFS_DIR
 
         # Create a fake refs dir
         fake_refs = Path(tmpdir) / "refs"
         fake_refs.mkdir()
-        folio._REFS_DIR = fake_refs
+        folio_core._REFS_DIR = fake_refs
 
         try:
             # No docs at all
@@ -264,7 +265,7 @@ def test_resolve_reference_doc():
             assert result.name == "double.docx"
             print("  Missing explicit spacing fallback OK")
         finally:
-            folio._REFS_DIR = orig_refs
+            folio_core._REFS_DIR = orig_refs
 
 
 def test_lua_filter_generation():
@@ -1084,9 +1085,9 @@ def test_initial_pdf_engine():
     import folio as J
     with tempfile.TemporaryDirectory() as tmpdir:
         cfgp = Path(tmpdir) / "config.json"
-        orig = J._config_path
+        orig = folio_core._config_path
         orig_host = os.environ.pop("FOLIO_HOST", None)
-        J._config_path = lambda: cfgp
+        folio_core._config_path = lambda: cfgp
         try:
             # Everything below the wrapper block is deck behaviour, so the
             # host must be unset explicitly -- otherwise running the suite
@@ -1119,7 +1120,7 @@ def test_initial_pdf_engine():
             # An explicit choice still wins, wrapper or not.
             assert _initial_pdf_engine({"pdf_engine": "libreoffice"}) == "libreoffice"
         finally:
-            J._config_path = orig
+            folio_core._config_path = orig
             os.environ.pop("FOLIO_HOST", None)
             if orig_host is not None:
                 os.environ["FOLIO_HOST"] = orig_host
@@ -1936,10 +1937,10 @@ def test_aspell_argv():
     # ships aspell/ beside the script redirects to the bundled copy and its
     # dictionaries. Both always say UTF-8: see _aspell_argv.
     import folio as J
-    orig = J._APP_DIR
+    orig = folio_core._APP_DIR
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
-            J._APP_DIR = Path(tmpdir)
+            folio_core._APP_DIR = Path(tmpdir)
             assert J._aspell_argv("list", "--lang=en_US") == [
                 "aspell", "--encoding=utf-8", "list", "--lang=en_US"]
 
@@ -1958,7 +1959,7 @@ def test_aspell_argv():
             # last and in order.
             assert argv[-2:] == ["list", "--lang=en_US"]
     finally:
-        J._APP_DIR = orig
+        folio_core._APP_DIR = orig
 
 
 def _bundled_aspell_root():
@@ -1992,12 +1993,12 @@ def test_spell_check_with_bundled_aspell():
     if root is None:
         return
     saved = {k: os.environ.get(k) for k in ("LANG", "LC_ALL", "LC_CTYPE", "PATH")}
-    orig = folio._APP_DIR
+    orig = folio_core._APP_DIR
     try:
         with tempfile.TemporaryDirectory() as td:
             app = Path(td) / "Program Files" / "Folio App"
             sh.copytree(root / "aspell", app / "aspell")
-            folio._APP_DIR = app
+            folio_core._APP_DIR = app
             for k in ("LANG", "LC_ALL", "LC_CTYPE"):
                 os.environ.pop(k, None)
             os.environ["LC_ALL"] = "C"
@@ -2021,7 +2022,7 @@ def test_spell_check_with_bundled_aspell():
             else:
                 raise AssertionError("a missing dictionary went unreported")
     finally:
-        folio._APP_DIR = orig
+        folio_core._APP_DIR = orig
         for k, v in saved.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -2032,10 +2033,10 @@ def test_spell_check_with_bundled_aspell():
 
 def test_spell_check_without_aspell():
     import asyncio
-    orig, path = folio._APP_DIR, os.environ.get("PATH", "")
+    orig, path = folio_core._APP_DIR, os.environ.get("PATH", "")
     try:
         with tempfile.TemporaryDirectory() as td:
-            folio._APP_DIR = Path(td)
+            folio_core._APP_DIR = Path(td)
             os.environ["PATH"] = td
             try:
                 asyncio.run(folio._spell_check("anything", "en_US"))
@@ -2044,7 +2045,7 @@ def test_spell_check_without_aspell():
             else:
                 raise AssertionError("no aspell, yet no error")
     finally:
-        folio._APP_DIR, os.environ["PATH"] = orig, path
+        folio_core._APP_DIR, os.environ["PATH"] = orig, path
     print("  Spell check without aspell OK")
 
 
@@ -2107,6 +2108,17 @@ def test_memoized_layout_division():
             assert vw(cols, w) == vw._original(cols, w)
             assert hh(rows, wp) == hh._original(rows, wp)
     print("  Memoized layout division OK")
+
+
+def test_core_has_no_terminal_ui():
+    # The core is what a desktop interface shares with the deck; it must
+    # stay usable without prompt_toolkit.
+    import subprocess, sys
+    code = ("import sys, folio_core; "
+            "sys.exit(any(m.startswith('prompt_toolkit') for m in sys.modules))")
+    r = subprocess.run([sys.executable, "-c", code], cwd=str(Path(__file__).parent))
+    assert r.returncode == 0, "folio_core imported prompt_toolkit"
+    print("  Core free of terminal UI OK")
 
 
 def _stamp(dt):
@@ -2424,6 +2436,7 @@ if __name__ == "__main__":
     test_typst_wrapper()
     test_typst_font_args()
     test_memoized_layout_division()
+    test_core_has_no_terminal_ui()
     test_templates_accept_every_wrapper_argument()
     test_subtitle_in_docx_filters()
     test_typst_template_exists()
