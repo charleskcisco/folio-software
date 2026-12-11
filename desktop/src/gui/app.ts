@@ -247,7 +247,7 @@ function setView(view: typeof S.view) {
 type Scheme = "dark" | "light" | "green" | "amber";
 const SCHEMES: [Scheme, string][] = [["dark", "Dark"], ["light", "Light"], ["green", "Green"], ["amber", "Amber"]];
 
-/** One of the deck's colour schemes; anything unknown is dark, as there. */
+/** One of the deck's color schemes; anything unknown is dark, as there. */
 function applyTheme(scheme: string | null) {
   S.scheme = SCHEMES.some(([s]) => s === scheme) ? scheme as Scheme : "dark";
   document.documentElement.dataset.theme = S.scheme;
@@ -1347,7 +1347,7 @@ function fontRow(): HTMLElement {
     }
   });
   return el("div", { class: "font-setting" },
-    settingRow("Editor font", select, "The font you write in."),
+    settingRow("Editor font", select, "Font for composition."),
     sample);
 }
 
@@ -1385,7 +1385,7 @@ function exportFontRow(): HTMLElement {
     await setSetting("export_font", S.exportFont);
   });
   return el("div", { class: "font-setting" },
-    settingRow("Export font", select, "For PDFs and Word documents. A Word file shows it only where the font is installed."),
+    settingRow("Export font", select, "Font for exports (for .docx to adhere to this setting, the selected font must be installed system-wide)."),
     sample);
 }
 
@@ -1496,43 +1496,18 @@ async function openSettings() {
 
   const close = overlay(el("div", { class: "dialog wide settings", role: "dialog", "aria-label": "Settings" },
     el("h2", { text: "Settings" }),
-    el("h3", { text: "Appearance" }),
+    el("h3", { text: "General" }),
+    vaultRow(),
+    citationRows(),
+    el("h3", { text: "Interface" }),
     settingRow("Theme", segmented("Theme", SCHEMES, S.scheme, (v) => setScheme(v)),
-      "Folio's colour schemes."),
-    fontRow(),
+      "Folio's color schemes."),
     settingRow("Sidebar shows", segmented("Sidebar shows", [["name", "File name"], ["title", "Title"]],
       S.sidebarLabel, async (v) => {
         S.sidebarLabel = v;
         await setSetting("sidebar_label", v);
         refreshList();
       }), "A title comes from the note's frontmatter; notes without one show their file name."),
-    el("h3", { text: "Writing" }),
-    settingRow("Save automatically", segmented("Save automatically",
-      [[true, "On"], [false, "Off"]], S.autosaveSecs > 0, (on) => {
-        S.autosaveSecs = on ? 30 : 0;
-        startAutosave();
-        setSetting("autosave_secs", S.autosaveSecs);
-      }), "A second after you stop typing. ⌘S always saves."),
-    settingRow("Underline misspellings", segmented("Underline misspellings",
-      [[true, "On"], [false, "Off"]], S.spellUnderline, (on) => {
-        S.spellUnderline = on;
-        setSetting("spell_underline", on);
-        if (on) { spellingOff = false; scheduleSpelling(0); } else editor.setMisspelled([]);
-      })),
-    settingRow("Spelling language", lang),
-    el("h3", { text: "Export" }),
-    settingRow("PDF engine", segmented("PDF engine", engines, S.pdfEngine, (v) => {
-      S.pdfEngine = v;
-      setSetting("pdf_engine", v);
-    })),
-    exportFontRow(),
-    el("h3", { text: "Notes" }),
-    vaultRow(),
-    el("h3", { text: "Citations" }),
-    citationRows(),
-    el("h3", { text: "Hotkeys" }),
-    hotkeyRows(),
-    el("h3", { text: "Interface" }),
     settingRow("Classic writerdeck interface", el("button", { class: "btn quiet small", text: "Switch…", onClick: async () => {
       if (!(await confirmDialog("Switch to the classic writerdeck interface?",
         "Folio will restart in its terminal-style interface, the one the writerdeck uses. "
@@ -1541,6 +1516,29 @@ async function openSettings() {
       await setSetting("interface", "terminal");
       await invoke("app_restart");
     } }), "The terminal-style interface, as on the writerdeck."),
+    el("h3", { text: "Editing" }),
+    fontRow(),
+    settingRow("Save automatically", segmented("Save automatically",
+      [[true, "On"], [false, "Off"]], S.autosaveSecs > 0, (on) => {
+        S.autosaveSecs = on ? 30 : 0;
+        startAutosave();
+        setSetting("autosave_secs", S.autosaveSecs);
+      }), `The second typing stops, the active note autosaves. ${MOD}S saves manually.`),
+    settingRow("Underline misspellings", segmented("Underline misspellings",
+      [[true, "On"], [false, "Off"]], S.spellUnderline, (on) => {
+        S.spellUnderline = on;
+        setSetting("spell_underline", on);
+        if (on) { spellingOff = false; scheduleSpelling(0); } else editor.setMisspelled([]);
+      })),
+    settingRow("Spelling language", lang),
+    el("h3", { text: "Exporting" }),
+    settingRow("PDF engine", segmented("PDF engine", engines, S.pdfEngine, (v) => {
+      S.pdfEngine = v;
+      setSetting("pdf_engine", v);
+    })),
+    exportFontRow(),
+    el("h3", { text: "Hotkeys" }),
+    hotkeyRows(),
     el("div", { class: "row-btns end" }, el("button", { class: "btn", text: "Done", onClick: () => close() }))));
 }
 

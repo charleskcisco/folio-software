@@ -155,7 +155,7 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; height: 32px; }
 .seg.small { height: 26px; }
-.seg button { flex: 1; border: 0; background: var(--field); padding: 0 12px; font-size: 13px; }
+.seg button { flex: 1; border: 0; background: var(--field); padding: 0 12px; font-size: 13px; white-space: nowrap; }
 .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
 .extra {
   grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
@@ -240,7 +240,7 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .font-setting { display: flex; flex-direction: column; gap: 4px; }
 .font-sample {
   font: 18px/1.4 var(--writing-font, var(--display)); padding: 8px 12px; border-radius: 8px;
-  background: var(--field); border: 1px solid var(--line); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  background: var(--field); border: 1px solid var(--line); overflow-wrap: break-word;
 }
 .path-setting { display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }
 .path-box {
