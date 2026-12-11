@@ -218,13 +218,12 @@ const headingFoldPlugin = ViewPlugin.fromClass(class {
   }
 }, { decorations: (v) => v.decorations });
 
+// A folded section leaves nothing after its heading: the chevron beside
+// the heading already shows it is folded, and unfolds it.
 const folding = codeFolding({
-  placeholderDOM(_view, onclick) {
+  placeholderDOM() {
     const s = document.createElement("span");
     s.className = "cm-fold-placeholder";
-    s.textContent = "…";
-    s.title = "Folded section: click to expand";
-    s.addEventListener("click", onclick);
     return s;
   },
 });

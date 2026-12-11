@@ -144,6 +144,19 @@
     justify: false,
   )
 
+  // Lists as the Word export sets them (pandoc's Compact style): the
+  // marker a quarter-inch in and the text at half an inch; the items
+  // single-spaced with no gap between them, as Turabian sets lists too.
+  // (typst sets a marker against the end of its column, so each sits
+  // left-aligned in a box of its own.)
+  set list(indent: 0.25in, body-indent: 0pt, marker: (
+    box(width: 0.25in, align(left)[•]), box(width: 0.25in, align(left)[◦]),
+    box(width: 0.25in, align(left)[▪])))
+  // Numbers by alignment rather than a box: pandoc writes a list that is
+  // lettered, or starts past 1, with numbering of its own.
+  set enum(indent: 0.25in, body-indent: 0.75em, number-align: start + top)
+  show list: set par(leading: leading-single, spacing: leading-single, first-line-indent: 0pt)
+  show enum: set par(leading: leading-single, spacing: leading-single, first-line-indent: 0pt)
   show raw: set text(font: mono-fonts)
   // Operators the serif does not carry.
   show math.equation: set text(font: math-fonts)

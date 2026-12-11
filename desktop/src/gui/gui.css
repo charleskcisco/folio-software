@@ -221,10 +221,7 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .editor .cm-fold-toggle.is-folded svg { transform: none; }
 .editor .cm-heading-line:hover .cm-fold-toggle, .editor .cm-fold-toggle.is-folded { opacity: 1; }
 .editor .cm-fold-toggle:hover { color: var(--fg); }
-.editor .cm-fold-placeholder {
-  margin-left: 0.4em; padding: 0 0.45em; border-radius: 5px; font-size: 0.8em;
-  background: var(--field); color: var(--muted); border: 1px solid var(--line); cursor: pointer;
-}
+.editor .cm-fold-placeholder { display: inline; }
 .editor .cm-list-bullet { color: var(--accent); }
 .editor .cm-misspelled {
   text-decoration: underline wavy var(--danger); text-decoration-thickness: 1px;
