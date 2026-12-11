@@ -66,6 +66,7 @@ _SETTINGS = {
     "export_font": lambda v: isinstance(v, str) and len(v) < 100,
     # Desktop sidebar: each note by its file name or its frontmatter title.
     "sidebar_label": lambda v: v in ("name", "title"),
+    "sidebar_folders": lambda v: isinstance(v, bool),
     # Desktop citations: off until a student who uses Zotero turns them
     # on; bib_file is a chosen .bib ("" searches the vault, as decks do).
     "citations": lambda v: isinstance(v, bool),

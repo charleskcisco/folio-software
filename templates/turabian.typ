@@ -85,8 +85,15 @@
   //
   // Single-spaced regardless of the body setting: this is a block of
   // labels, not prose.
+  // The spacing: setting decides the body's line spacing; Turabian's own
+  // rule, double, is what a note gets when it sets none.
+  let body-leading = if spacing == "single" { leading-single } else { leading-double }
+  // No title page at all for a note with nothing to put on one -- it
+  // would only be a blank sheet before the essay.
+  let has-title-page = (title, subtitle, author, course, instructor, date).any(x => x != "")
+
   set page(paper: "us-letter", margin: 1in, numbering: none, header: none)
-  {
+  if has-title-page {
     set par(leading: leading-single, spacing: leading-single,
             first-line-indent: 0pt)
     // The manual asks for the title about a third of the way down the
@@ -112,8 +119,10 @@
   // Zero the counter *before* the break. A header reads the page counter
   // as the page is laid out, so an update placed after the break has
   // already been overtaken and the first body page comes out numbered 2.
-  counter(page).update(0)
-  pagebreak(weak: true)
+  if has-title-page {
+    counter(page).update(0)
+    pagebreak(weak: true)
+  }
 
   // ── Body pages ─────────────────────────────────────────────────────────
   //
@@ -138,8 +147,8 @@
   // Double-spaced body, no extra gap between paragraphs, half-inch indent
   // on every paragraph including the first after a heading.
   set par(
-    leading: leading-double,
-    spacing: leading-double,
+    leading: body-leading,
+    spacing: body-leading,
     first-line-indent: (amount: 0.5in, all: true),
     justify: false,
   )
@@ -188,7 +197,7 @@
   // usual block gap puts a full blank line above the heading and
   // nothing extra below it.
   show heading: set block(
-    above: leading-double + line-advance, below: leading-double)
+    above: body-leading + line-advance, below: body-leading)
 
   // set rules, not content rules: returning styled content yields inline
   // material, which drops the heading's block and runs it into the
@@ -229,7 +238,7 @@
   // the few places Turabian departs from double spacing throughout.
   show quote.where(block: true): set pad(left: 0.5in)
   show quote.where(block: true): set block(
-    above: leading-double, below: leading-double)
+    above: body-leading, below: body-leading)
   show quote.where(block: true): set par(
     leading: leading-single, spacing: leading-single, first-line-indent: 0pt)
 

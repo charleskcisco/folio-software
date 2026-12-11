@@ -42,6 +42,7 @@ const S = {
   vaultFromEnv: false,
   exportFont: "",                         // "" is De Gruyter Serif
   sidebarLabel: "name" as "name" | "title",
+  sidebarFolders: true,
 };
 
 type Doc = {
@@ -278,6 +279,35 @@ async function refreshList() {
   renderList();
 }
 
+// Folders shown open in the sidebar, kept across launches.
+const openFolders = new Set<string>(JSON.parse(localStorage.getItem("folio.folders.open") ?? "[]"));
+function setFolderOpen(folder: string, open: boolean) {
+  if (open) openFolders.add(folder); else openFolders.delete(folder);
+  localStorage.setItem("folio.folders.open", JSON.stringify([...openFolders]));
+}
+/** Open every folder above a note, so the note in front is in sight. */
+function revealInFolders(name: string) {
+  const parts = name.split("/");
+  for (let i = 1; i < parts.length; i++) setFolderOpen(parts.slice(0, i).join("/"), true);
+}
+
+type FolderNode = { folders: Map<string, FolderNode>; notes: Note[] };
+function folderTree(notes: Note[]): FolderNode {
+  const root: FolderNode = { folders: new Map(), notes: [] };
+  for (const n of notes) {
+    const parts = n.name.split("/");
+    let node = root;
+    for (const p of parts.slice(0, -1)) {
+      if (!node.folders.has(p)) node.folders.set(p, { folders: new Map(), notes: [] });
+      node = node.folders.get(p)!;
+    }
+    node.notes.push(n);
+  }
+  return root;
+}
+const countNotes = (f: FolderNode): number =>
+  f.notes.length + [...f.folders.values()].reduce((a, c) => a + countNotes(c), 0);
+
 function renderList() {
   $list.innerHTML = "";
   const searching = S.query.trim() !== "";
@@ -285,20 +315,45 @@ function renderList() {
   const rest = searching ? S.notes : S.notes.filter((n) => !n.pinned);
   // By title when Settings says so and the note has one; the file name
   // is still there on hover.
-  const label = (n: Note) => (S.sidebarLabel === "title" && n.title) || n.name;
-  const row = (n: Note) => el("button", {
+  const label = (n: Note, inFolder = false) =>
+    (S.sidebarLabel === "title" && n.title) || (inFolder ? n.name.split("/").pop()! : n.name);
+  const row = (n: Note, depth = -1) => el("button", {
     class: "row" + (doc?.path === n.path && S.view === "editor" ? " on" : ""),
+    style: depth > 0 ? `padding-left: ${9 + (depth - 1) * 14 + 16}px` : "",
     title: n.name,
     onClick: (e: MouseEvent) => openNote(n.path, (isMac ? e.metaKey : e.ctrlKey) ? "tab" : "here"),
     onAuxclick: (e: MouseEvent) => { if (e.button === 1) { e.preventDefault(); openNote(n.path, "tab"); } },
     onContextmenu: (e: MouseEvent) => noteMenu(n, e),
-  }, el("span", { class: "name", text: label(n) }), el("span", { class: "date", text: shortDate(n.modified) }));
+  }, el("span", { class: "name", text: label(n, depth >= 0) }), el("span", { class: "date", text: shortDate(n.modified) }));
   if (pinned.length) {
-    $list.append(el("div", { class: "heading", text: "Pinned" }), ...pinned.map(row));
+    $list.append(el("div", { class: "heading", text: "Pinned" }), ...pinned.map((n) => row(n)));
   }
   $list.append(el("div", { class: "heading", text: searching ? "Results" : "Notes" }));
-  if (rest.length) $list.append(...rest.map(row));
-  else $list.append(el("div", { class: "none", text: searching ? `No notes match “${S.query}”.` : "No notes yet." }));
+  if (!rest.length) {
+    $list.append(el("div", { class: "none", text: searching ? `No notes match “${S.query}”.` : "No notes yet." }));
+  } else if (searching || !S.sidebarFolders) {
+    $list.append(...rest.map((n) => row(n)));
+  } else {
+    // Folders first, by name, each collapsible; then the notes at that
+    // level, newest first, as the flat list has them.
+    const draw = (node: FolderNode, path: string, depth: number) => {
+      const names = [...node.folders.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      for (const f of names) {
+        const full = path ? `${path}/${f}` : f;
+        const sub = node.folders.get(f)!;
+        const open = openFolders.has(full);
+        $list.append(el("button", {
+          class: "row folder" + (open ? " open" : ""), "aria-expanded": String(open), title: full,
+          style: `padding-left: ${9 + depth * 14}px`,
+          onClick: () => { setFolderOpen(full, !open); renderList(); },
+        }, icon("chevron", 12), el("span", { class: "name", text: f }),
+           el("span", { class: "date", text: String(countNotes(sub)) })));
+        if (open) draw(sub, full, depth + 1);
+      }
+      for (const n of node.notes) $list.append(row(n, depth));
+    };
+    draw(folderTree(rest), "", 0);
+  }
 }
 
 // ── Opening, editing, saving ─────────────────────────────────────────────
@@ -335,6 +390,7 @@ function display(i: number) {
   renderBanner();
   renderList();
   renderTabs();
+  revealInFolders(t.doc.name);
   editor.focus();
   scheduleSpelling(0);
   if (S.panel) renderPanel();
@@ -1914,6 +1970,12 @@ async function openSettings() {
         await setSetting("sidebar_label", v);
         refreshList();
       }), "A title comes from the note's frontmatter; notes without one show their file name."),
+    settingRow("Folders in the sidebar", segmented("Folders in the sidebar", [[true, "On"], [false, "Off"]],
+      S.sidebarFolders, async (on) => {
+        S.sidebarFolders = on;
+        await setSetting("sidebar_folders", on);
+        renderList();
+      }), "Notes grouped by the folder they're in. Off lists every note newest first."),
     settingRow("Classic writerdeck interface", el("button", { class: "btn quiet small", text: "Switch…", onClick: async () => {
       if (!(await confirmDialog("Switch to the classic writerdeck interface?",
         "Folio will restart in its terminal-style interface, the one the writerdeck uses. "
@@ -2016,10 +2078,18 @@ export async function start() {
   S.bibFile = typeof cfg.bib_file === "string" ? cfg.bib_file : "";
   S.exportFont = typeof cfg.export_font === "string" ? cfg.export_font : "";
   S.sidebarLabel = cfg.sidebar_label === "title" ? "title" : "name";
+  S.sidebarFolders = cfg.sidebar_folders !== false;
   applyTheme(cfg.color_scheme);
   S.font = typeof cfg.editor_font === "string" ? cfg.editor_font : "";
   applyFont(S.font);
   window.addEventListener("keydown", onCommandKey, true);
+  // Back from another app -- the PDF just opened, File Explorer -- with
+  // nothing focused, the keyboard would go nowhere: give it to the note.
+  window.addEventListener("focus", () => {
+    const active = document.activeElement;
+    if ((!active || active === document.body) && S.view === "editor"
+        && document.getElementById("overlay")!.hidden) editor.focus();
+  });
   window.addEventListener("keydown", onKey);
   await refreshList();
   // The first window reopens its tabs; a new window opens the note it was

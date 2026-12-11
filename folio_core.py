@@ -1114,7 +1114,11 @@ function Pandoc(doc)
 </w:p>]], spacing_before, formatted_date)))
   end
 
-  local page_break_inserted = false
+  -- A note with nothing for a cover page gets none: the essay starts on
+  -- the first page rather than after a blank one.
+  local has_cover = (meta_title .. meta_subtitle .. meta_author .. meta_course
+                     .. meta_instructor .. meta_date) ~= ""
+  local page_break_inserted = not has_cover
   local in_bib = false
   for i, block in ipairs(doc.blocks) do
     if is_bib_heading(block) then
@@ -1182,6 +1186,9 @@ def _lua_header_filter(yaml: dict) -> str:
     course = yaml.get("course", "").replace('"', '\\"')
     instructor = yaml.get("instructor", "").replace('"', '\\"')
     date = yaml.get("date", "").replace('"', '\\"')
+    # The heading block follows spacing: like the body, which takes it
+    # from the single or double reference document.
+    line = 240 if yaml.get("spacing") == "single" else 480
 
     return _lua_bib_entry_xml() + f"""-- MLA Header format
 local meta_title = "{title}"
@@ -1243,7 +1250,7 @@ function Pandoc(doc)
     table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
 <w:p>
   <w:pPr>
-    <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:spacing w:after="0" w:line="{line}" w:lineRule="auto"/>
   </w:pPr>
   <w:r>
     <w:t>%s</w:t>
@@ -1255,7 +1262,7 @@ function Pandoc(doc)
     table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
 <w:p>
   <w:pPr>
-    <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:spacing w:after="0" w:line="{line}" w:lineRule="auto"/>
   </w:pPr>
   <w:r>
     <w:t>%s</w:t>
@@ -1267,7 +1274,7 @@ function Pandoc(doc)
     table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
 <w:p>
   <w:pPr>
-    <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:spacing w:after="0" w:line="{line}" w:lineRule="auto"/>
   </w:pPr>
   <w:r>
     <w:t>%s</w:t>
@@ -1280,7 +1287,7 @@ function Pandoc(doc)
     table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
 <w:p>
   <w:pPr>
-    <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:spacing w:after="0" w:line="{line}" w:lineRule="auto"/>
   </w:pPr>
   <w:r>
     <w:t>%s</w:t>
@@ -1301,7 +1308,7 @@ function Pandoc(doc)
     table.insert(new_blocks, pandoc.RawBlock('openxml', string.format([[
 <w:p>
   <w:pPr>
-    <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+    <w:spacing w:after="0" w:line="{line}" w:lineRule="auto"/>
     <w:jc w:val="center"/>
   </w:pPr>
   <w:r>
@@ -1503,6 +1510,13 @@ def _postprocess_docx(docx_path: str, yaml: dict) -> None:
     fmt = yaml.get("style", "")
     strip_headers = fmt != "mla"  # strip for chicago or blank
     strip_footers = fmt == "mla"  # strip only for mla format
+    # The reference document leaves its first page unnumbered, which is
+    # right only for a Chicago cover page. Every other first page --
+    # MLA's, a style-less note's, a Chicago note with nothing to put on a
+    # cover -- carries its number like the rest.
+    has_cover = fmt == "chicago" and any(
+        str(yaml.get(k, "")).strip()
+        for k in ("title", "subtitle", "author", "course", "instructor", "date"))
 
     lastname = _author_lastname(yaml)
 
@@ -1516,6 +1530,8 @@ def _postprocess_docx(docx_path: str, yaml: dict) -> None:
 
                 if item.filename == "word/document.xml":
                     data = _autofit_tables(data)
+                    if not has_cover:
+                        data = re.sub(rb"<w:titlePg\s*/>", b"", data)
                 elif strip_headers and is_header:
                     data = _EMPTY_HEADER_XML
                 elif strip_footers and is_footer:
@@ -3210,12 +3226,18 @@ def _open_externally(path) -> bool:
     if sys.platform == "darwin":
         cmd = ["open", str(path)]
     elif sys.platform == "win32":
-        cmd = ["cmd", "/c", "start", "", str(path)]
+        # os.startfile is the shell's own "open": no cmd.exe, so no console
+        # window to take the keyboard from Folio and keep it.
+        try:
+            os.startfile(str(path))  # type: ignore[attr-defined]
+            return True
+        except OSError:
+            return False
     else:
         cmd = ["xdg-open", str(path)]
     try:
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)
+                         stderr=subprocess.DEVNULL, **_no_console())
         return True
     except (OSError, ValueError):
         return False
@@ -3237,7 +3259,7 @@ def _reveal_in_file_manager(path) -> bool:
         cmd = ["xdg-open", str(Path(path).parent)]
     try:
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)
+                         stderr=subprocess.DEVNULL, **_no_console())
         return True
     except (OSError, ValueError):
         return False
@@ -3570,7 +3592,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
                 None, lambda: subprocess.run(
                     pandoc_args, capture_output=True, text=True,
                     timeout=(_PANDOC_CITE_TIMEOUT if bib_src
-                             else _PANDOC_TIMEOUT)))
+                             else _PANDOC_TIMEOUT), **_no_console()))
             if rts and _rts_rejected(result):
                 for f in rts:
                     pandoc_args.remove(f)
@@ -3578,7 +3600,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
                     None, lambda: subprocess.run(
                         pandoc_args, capture_output=True, text=True,
                         timeout=(_PANDOC_CITE_TIMEOUT if bib_src
-                                 else _PANDOC_TIMEOUT)))
+                                 else _PANDOC_TIMEOUT), **_no_console()))
             if result.returncode != 0 or not body_path.exists():
                 err = (result.stderr or result.stdout or "").strip()
                 tail = err.splitlines()[-1][:70] if err else "no output file produced"
@@ -3612,7 +3634,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
                 None, lambda: subprocess.run(
                     typst_args, capture_output=True, text=True,
                     timeout=(_RENDER_CITE_TIMEOUT if bib_src
-                             else _RENDER_TIMEOUT)))
+                             else _RENDER_TIMEOUT), **_no_console()))
             if result.returncode != 0 or not pdf_path.exists():
                 err = (result.stderr or result.stdout or "").strip()
                 tail = _typst_error_summary(err, tmp_dir)
@@ -3671,7 +3693,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
         tmo = _PANDOC_CITE_TIMEOUT if cite else _PANDOC_TIMEOUT
         result = await loop.run_in_executor(
             None, lambda: subprocess.run(
-                pandoc_args, capture_output=True, text=True, timeout=tmo))
+                pandoc_args, capture_output=True, text=True, timeout=tmo, **_no_console()))
         if cite and _rts_rejected(result):
             for f in _PANDOC_RTS:
                 if f in pandoc_args:
@@ -3679,7 +3701,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
             result = await loop.run_in_executor(
                 None, lambda: subprocess.run(
                     pandoc_args, capture_output=True, text=True,
-                    timeout=tmo))
+                    timeout=tmo, **_no_console()))
         # Trust the output file, not just the exit code: a tool can
         # exit 0 yet write nothing. Surface the real error so silent
         # failures on minimal devices become visible.
@@ -3719,7 +3741,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
             None, lambda: subprocess.run(
                 lo_args, capture_output=True, text=True,
                 timeout=(_RENDER_CITE_TIMEOUT if "bibliography" in yaml
-                         else _RENDER_TIMEOUT)))
+                         else _RENDER_TIMEOUT), **_no_console()))
         if result.returncode != 0 or not pdf_path.exists():
             err = (result.stderr or result.stdout or "").strip()
             tail = (err.splitlines()[-1][:70] if err
@@ -3881,13 +3903,13 @@ def commits_behind(app_dir: Path):
     try:
         r = subprocess.run(
             ["git", "-C", str(app_dir), "fetch", "--quiet"],
-            capture_output=True, timeout=20)
+            capture_output=True, timeout=20, **_no_console())
         if r.returncode != 0:
             return None  # offline or fetch error: don't trust refs
         r = subprocess.run(
             ["git", "-C", str(app_dir), "rev-list", "--count",
              "HEAD..@{u}"],
-            capture_output=True, text=True, timeout=10)
+            capture_output=True, text=True, timeout=10, **_no_console())
         if r.returncode == 0:
             return int((r.stdout or "0").strip() or "0")
     except (OSError, subprocess.SubprocessError, ValueError):

@@ -530,7 +530,8 @@ def test_folio_typ_has_no_style_branches():
     # folio.typ is now reached only by notes with no style: or an
     # unrecognised one -- mla and chicago have templates of their own. It
     # therefore renders its front matter unconditionally, and carries no
-    # running head or footer, both of which belonged to those styles.
+    # running head, which belonged to those styles. Its footer is the page
+    # number alone, centred, as the Word export's reference document has.
     #
     # The unconditional part matters: the front matter used to be guarded
     # on `style == "" or style == "basic"`, so a note whose style: was a
@@ -541,7 +542,8 @@ def test_folio_typ_has_no_style_branches():
                      if not l.lstrip().startswith("//"))
     assert "style ==" not in code, "folio.typ regained a style branch"
     assert "header:" not in code, "folio.typ regained a running head"
-    assert "footer:" not in code, "folio.typ regained a footer"
+    assert code.count("footer:") == 1 and "counter(page).display" in code, \
+        "folio.typ's footer should be the page number"
 
     # The parameter itself has to stay: _typst_wrapper passes the same
     # arguments to every template, so dropping it breaks the import.
@@ -3165,3 +3167,15 @@ def test_frontmatter_key_removal_and_bundled_csl():
     assert [f for f, _ in folio_core.bundled_csls()] == [f for f, _ in folio_core.BUNDLED_CSLS]
     for f, _ in folio_core.BUNDLED_CSLS:
         assert folio_core._resolve_csl_path({"csl": f}, Path("/nonexistent")) == folio_core._CSL_DIR / f
+
+
+def test_empty_cover_and_first_page_numbers():
+    # A Chicago note with nothing for a cover page gets none, in the PDF
+    # template and in the Word filter; and only a real cover page leaves
+    # the first page unnumbered.
+    src = (_TEMPLATES_DIR / "turabian.typ").read_text(encoding="utf-8")
+    assert "if has-title-page {" in src
+    lua = folio_core._lua_coverpage_filter({"style": "chicago"})
+    assert "local page_break_inserted = not has_cover" in lua
+    mla = folio_core._lua_header_filter({"style": "mla", "spacing": "single"})
+    assert 'w:line="240"' in mla and 'w:line="480"' not in mla.split("function Pandoc")[1]

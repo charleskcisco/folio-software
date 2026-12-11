@@ -59,6 +59,7 @@
 //     2.30em baseline-to-baseline - 1.107em = 1.193em leading
 #let box-top = 0.891em
 #let box-bottom = -0.216em
+#let leading-single = 0.043em
 #let leading-double = 1.193em
 
 // Headings that begin a reference list, and a near-enough plain-text
@@ -94,9 +95,10 @@
     header-ascent: 0.35in,
     // Last name and page number, right-aligned, on every page including
     // the first -- MLA has no title page to exempt.
-    header: if lastname != "" {
+    // With no author, the page number alone.
+    header: {
       set text(font: body-fonts, size: 12pt)
-      align(right)[#lastname #context counter(page).display()]
+      align(right)[#if lastname != "" [#lastname ]#context counter(page).display()]
     },
   )
 
@@ -113,9 +115,12 @@
   // first-line-indent applies to every paragraph -- `all: true` -- because
   // Typst otherwise skips the first paragraph after a heading or block,
   // while MLA indents that one too.
+  // The spacing: setting decides the line spacing; MLA's own rule,
+  // double, is what a note gets when it sets none.
+  let body-leading = if spacing == "single" { leading-single } else { leading-double }
   set par(
-    leading: leading-double,
-    spacing: leading-double,
+    leading: body-leading,
+    spacing: body-leading,
     first-line-indent: (amount: 0.5in, all: true),
     justify: false,
   )
@@ -142,7 +147,7 @@
   // them typographically loud; the 20pt display face journal.typ uses is
   // inherited from the reference docx, not from any style guide.
   show heading: set text(font: body-fonts, size: 12pt, weight: "regular")
-  show heading: set block(above: leading-double, below: leading-double)
+  show heading: set block(above: body-leading, below: body-leading)
 
   // Block quotations are indented half an inch and stay double-spaced,
   // with no quotation marks added. The explicit block spacing matters:
@@ -151,7 +156,7 @@
   // to be checking it.
   show quote.where(block: true): set pad(left: 0.5in)
   show quote.where(block: true): set block(
-    above: leading-double, below: leading-double)
+    above: body-leading, below: body-leading)
 
   // ── Works Cited ────────────────────────────────────────────────────────
   //

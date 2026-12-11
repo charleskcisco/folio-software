@@ -102,9 +102,15 @@
 
   // pgMar: left/right 1440tw = 1in; top 2204tw = 1.531in; bottom 2206tw =
   // 1.532in; header 1440tw = 1in from the page top.
+  // Page numbers centred at the foot of every page, as the Word export's
+  // reference document has them.
   set page(
     paper: "us-letter",
     margin: (left: 1in, right: 1in, top: 1.531in, bottom: 1.532in),
+    footer: context {
+      set text(font: body-fonts, size: 12pt)
+      align(center)[#counter(page).display("1")]
+    },
   )
 
   // Pin the line box so leading-single / leading-double above are
