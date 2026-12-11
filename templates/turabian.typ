@@ -66,6 +66,10 @@
   spacing: "double",
   lastname: "",
   font: "",
+  // "endnotes" gathers every note -- citations included -- into a Notes
+  // section at the end, before the bibliography; anything else leaves
+  // them at the foot of the page.
+  notes: "footnotes",
   doc,
 ) = {
   // A font chosen in the desktop's Settings goes first, with the bundled
@@ -122,6 +126,46 @@
   if has-title-page {
     counter(page).update(0)
     pagebreak(weak: true)
+  }
+
+  // ── Endnotes ───────────────────────────────────────────────────────────
+  //
+  // Each note stays where it is in the text as a superscript number, and
+  // its text is gathered for the Notes section: on a page of its own,
+  // headed "Notes", before the bibliography (Turabian 16.3.2). Entries are
+  // single-spaced, the first line indented, the number full-size with a
+  // period, and a blank line between them -- the same shape as a
+  // bibliography's, which is how the manual sets them.
+  let endnote-texts = state("folio-endnotes", ())
+  let endnote-number = counter("folio-endnote")
+  let endnotes-placed = state("folio-endnotes-placed", false)
+  // With endnotes, typst still sets each note's text at the foot of its
+  // page unless the entry itself is hidden.
+  show footnote.entry: it => if notes == "endnotes" { none } else { it }
+  set footnote.entry(separator: none) if notes == "endnotes"
+  show footnote: it => if notes != "endnotes" { it } else {
+    endnote-number.step()
+    endnote-texts.update(a => a + (it.body,))
+    context super(endnote-number.display())
+  }
+  // Placed once: before the first bibliography, or at the end.
+  let notes-section() = if notes == "endnotes" {
+    context if not endnotes-placed.get() {
+      let texts = endnote-texts.final()
+      if texts.len() > 0 {
+        // Placed from inside a heading's show rule, so the heading's own
+        // style (italic, bold) is undone first.
+        set text(style: "normal", weight: "regular", size: 12pt)
+        pagebreak(weak: true)
+        align(center)[Notes]
+        v(leading-double, weak: true)
+        // The indent is spelled out: placed from a heading's show rule,
+        // these do not reliably count as paragraphs for first-line-indent.
+        set par(leading: leading-single, spacing: leading-double, first-line-indent: 0pt)
+        for (i, t) in texts.enumerate() [#h(0.5in)#(i + 1). #t #parbreak()]
+      }
+    }
+    endnotes-placed.update(true)
   }
 
   // ── Body pages ─────────────────────────────────────────────────────────
@@ -216,6 +260,7 @@
       // level is the student's arbitrary choice of # or ## and should
       // not decide how a reference list is headed. Typed by hand is the
       // normal case, so it has to look right however it was typed.
+      notes-section()
       pagebreak(weak: true)
       block(above: leading-double, below: leading-double,
             text(weight: "bold", style: "normal", it.body))
@@ -248,6 +293,7 @@
   // never does. Entries are single-spaced with a blank line between them
   // and a half-inch hanging indent.
   show <refs>: it => {
+    notes-section()
     pagebreak(weak: true)
     align(center)[#strong[Bibliography]]
     set par(leading: leading-single, spacing: leading-double,
@@ -256,4 +302,8 @@
   }
 
   doc
+  // Endnotes with no bibliography to stand before: at the very end.
+  if notes == "endnotes" {
+    notes-section()
+  }
 }

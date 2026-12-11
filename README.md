@@ -128,7 +128,8 @@ csl: /home/username/documents/sources/chicago.csl
 - **spacing**: `single`, `double`
 - **style**: `chicago` (Turabian cover page) or `mla` (MLA header)
 - **bibliography**: path to `.bib` file (enables `--citeproc` during export)
-- **csl**: path to `.csl` file
+- **csl**: path to `.csl` file, or the name of one Folio bundles (`apa.csl`, `chicago-author-date.csl`; see `csl/README.md`)
+- **notes**: `endnotes` gathers a Chicago paper's notes, citations included, into a Notes section at the end, before the bibliography; leave it out for footnotes
 
 ### Export (palette only)—this is basically its own app, frankly.
 This feature uses pandoc and libreoffice in the background to produce a .pdf formatted for submission in academic contexts. Pulling from the frontmatter, pandoc shapes your .md into a .docx formatted according to either Chicago style (with a title page containing your title, author, instructor, and date and page numbers centered in the footer with the final word of the author field appended to the front) or MLA (with a header on the first page according to MLA standards and page numbers on the top right). These can be either single- or double-spaced. Then, if you selected the .pdf output, it will use libreoffice to headlessly convert the .docx into a .pdf. You can either print these outputs from the exports screen or access them via your synced vault on your PC.

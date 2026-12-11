@@ -675,15 +675,17 @@ async function editCommand(method: string) {
 let detailsFields: Fields = {};
 let detailsExtra: string[] = [];
 let detailsCite: { csl: string | null; bibliography: string | null } = { csl: null, bibliography: null };
+let detailsNotes = "";
 let citeStyles: { styles: { file: string; label: string }[]; defaults: Record<string, string>; bib: string | null } | null = null;
 
 async function renderDetails() {
   if (!doc) return;
-  const r = await svc.call<{ fields: Fields; extra: string[]; citation: typeof detailsCite }>(
+  const r = await svc.call<{ fields: Fields; extra: string[]; citation: typeof detailsCite; notes: string }>(
     "frontmatter.get", { text: currentText() });
   detailsFields = r.fields;
   detailsExtra = r.extra;
   detailsCite = r.citation;
+  detailsNotes = r.notes ?? "";
   if (S.citations) {
     citeStyles = await svc.call<NonNullable<typeof citeStyles>>("citations.styles").catch(() => null);
   }
@@ -693,7 +695,7 @@ async function renderDetails() {
 const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
 
 /** Set or remove (null) a citation key in the frontmatter. */
-async function setCiteField(key: "csl" | "bibliography", value: string | null) {
+async function setCiteField(key: "csl" | "bibliography" | "notes", value: string | null) {
   if (!doc) return;
   const r = await svc.call<{ text: string }>("frontmatter.set", { text: currentText(), fields: { [key]: value } });
   doc.fm = split(r.text).fm;
@@ -804,8 +806,20 @@ function drawDetails() {
   };
   grid.append(segField("Style", "style", [["chicago", "Chicago"], ["mla", "MLA"], ["", "None"]]),
               segField("Spacing", "spacing", [["single", "Single"], ["double", "Double"]]));
+  // A Chicago paper's notes go at the foot of each page or, with
+  // notes: endnotes, together at the end.
+  const chicago = detailsFields.style === "chicago";
+  if (chicago) {
+    const seg = el("div", { class: "seg", role: "group", "aria-label": "Notes" });
+    for (const [value, text] of [["", "Footnotes"], ["endnotes", "Endnotes"]] as const) {
+      seg.append(el("button", { text, "aria-pressed": String((detailsNotes === "endnotes" ? "endnotes" : "") === value),
+        onClick: () => { detailsNotes = value; setCiteField("notes", value || null); } }));
+    }
+    grid.append(el("div", { class: "field" }, "Notes", seg));
+  }
   // With citations on, the form handles csl: and bibliography: too.
-  const extra = S.citations ? detailsExtra.filter((k) => k !== "csl" && k !== "bibliography") : detailsExtra;
+  const handled = new Set([...(S.citations ? ["csl", "bibliography"] : []), ...(chicago ? ["notes"] : [])]);
+  const extra = detailsExtra.filter((k) => !handled.has(k));
   if (S.citations) grid.append(...citationFields());
   if (extra.length) {
     grid.append(el("div", { class: "extra" }, icon("list", 14),

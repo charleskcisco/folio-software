@@ -409,7 +409,8 @@ class Service:
         # The citation keys, for the form to show when citations are on;
         # None when the note does not have the key at all.
         cite = {k: (str(yaml[k]) if k in yaml else None) for k in ("csl", "bibliography")}
-        return {"fields": fields, "extra": extra, "citation": cite}
+        return {"fields": fields, "extra": extra, "citation": cite,
+                "notes": str(yaml.get("notes", "")).strip().lower()}
 
     async def citations_styles(self):
         """The bundled citation styles, each style:'s default, and the

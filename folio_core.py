@@ -852,6 +852,78 @@ def detect_libreoffice() -> Optional[str]:
 # ── Lua filter generators ─────────────────────────────────────────────
 
 
+# Endnotes for the Word export. Runs after --citeproc, so the notes a
+# note style makes of citations are gathered along with typed ones. pandoc
+# writes only footnotes to .docx; this turns each note into a superscript
+# number and sets the notes out in a Notes section on a page of its own,
+# before the bibliography (or at the end), as Turabian 16.3.2 has them.
+_LUA_ENDNOTES = r"""
+local BIB = { bibliography = true, ["works cited"] = true, references = true }
+
+local function is_bib(block)
+  if block.t == "Header" then
+    return BIB[pandoc.utils.stringify(block):lower()] ~= nil
+  end
+  -- The Chicago filter has already turned a typed bibliography heading
+  -- into raw Word XML, to start it on a new page.
+  if block.t == "RawBlock" and block.format == "openxml" then
+    local text = block.text:match("<w:t>(.-)</w:t>")
+    return text ~= nil and BIB[text:lower()] ~= nil
+  end
+  return block.t == "Div" and block.identifier == "refs"
+end
+
+local function para_xml(inner, extra)
+  return pandoc.RawBlock("openxml",
+    '<w:p><w:pPr>' .. (extra or "") .. '</w:pPr>' .. inner .. '</w:p>')
+end
+
+function Pandoc(doc)
+  local notes = {}
+  local blocks = doc.blocks:walk({
+    Note = function(el)
+      table.insert(notes, el.content)
+      return pandoc.Superscript({ pandoc.Str(tostring(#notes)) })
+    end,
+  })
+  if #notes == 0 then return doc end
+
+  local section = {}
+  table.insert(section, para_xml("", "<w:pageBreakBefore/>"))
+  table.insert(section, para_xml('<w:r><w:t>Notes</w:t></w:r>',
+    '<w:spacing w:after="240" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/><w:ind w:firstLine="0"/>'))
+  for i, content in ipairs(notes) do
+    local first = true
+    for _, b in ipairs(content) do
+      if (b.t == "Para" or b.t == "Plain") then
+        local inl = pandoc.List(b.content)
+        if first then
+          inl:insert(1, pandoc.Str(tostring(i) .. ". "))
+          first = false
+        end
+        table.insert(section, pandoc.Div({ pandoc.Para(inl) },
+          pandoc.Attr("", {}, { ["custom-style"] = "Footnote Text" })))
+      else
+        table.insert(section, b)
+      end
+    end
+  end
+
+  local out, placed = pandoc.List(), false
+  for _, b in ipairs(blocks) do
+    if not placed and is_bib(b) then
+      out:extend(section)
+      placed = true
+    end
+    out:insert(b)
+  end
+  if not placed then out:extend(section) end
+  doc.blocks = out
+  return doc
+end
+"""
+
+
 def _lua_bib_entry_xml() -> str:
     """Lua snippet: convert a Para block to a hanging-indent OpenXML raw block.
 
@@ -1824,6 +1896,13 @@ def _typst_error_summary(err: str, tmp_dir: str = "") -> str:
     return first[:110]
 
 
+def _wants_endnotes(yaml: dict) -> bool:
+    """notes: endnotes on a Chicago note. Only the Chicago template sets
+    notes either way; for anything else the key means nothing."""
+    return (str(yaml.get("style", "")).strip().lower() in ("chicago", "turabian")
+            and str(yaml.get("notes", "")).strip().lower() == "endnotes")
+
+
 def _typst_wrapper(yaml: dict, body_name: str, font: str = "") -> str:
     """Source for the main .typ: configure the template, include the body.
 
@@ -1845,6 +1924,8 @@ def _typst_wrapper(yaml: dict, body_name: str, font: str = "") -> str:
     ]
     if font:
         fields.append(("font", font))
+    if _wants_endnotes(yaml):
+        fields.append(("notes", "endnotes"))
     args = "".join(f"  {k}: {_typst_str(v)},\n" for k, v in fields)
     return (
         '#import "folio.typ": conf\n'
@@ -3686,6 +3767,12 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
             csl_src = _resolve_csl_path(yaml, storage.vault_dir)
             if csl_src:
                 pandoc_args.append(f"--csl={csl_src}")
+        if _wants_endnotes(yaml):
+            endnotes_lua = Path(tmp_dir) / "endnotes.lua"
+            await loop.run_in_executor(
+                None, lambda: endnotes_lua.write_text(_LUA_ENDNOTES, encoding="utf-8"))
+            # After --citeproc, which turns citations into notes first.
+            pandoc_args.append(f"--lua-filter={endnotes_lua}")
         pandoc_args.extend(["-o", str(docx_path)])
 
         steps = "1/3" if export_format == "pdf" else "1/2"

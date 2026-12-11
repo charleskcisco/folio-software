@@ -3179,3 +3179,19 @@ def test_empty_cover_and_first_page_numbers():
     assert "local page_break_inserted = not has_cover" in lua
     mla = folio_core._lua_header_filter({"style": "mla", "spacing": "single"})
     assert 'w:line="240"' in mla and 'w:line="480"' not in mla.split("function Pandoc")[1]
+
+
+def test_endnotes_only_for_chicago():
+    # notes: endnotes reaches the Chicago template, and only it: the other
+    # templates take no notes argument and would refuse one.
+    chi = {"style": "chicago", "notes": "endnotes"}
+    assert 'notes: "endnotes"' in folio_core._typst_wrapper(chi, "body.typ")
+    for y in ({"style": "mla", "notes": "endnotes"}, {"notes": "endnotes"},
+              {"style": "chicago"}, {"style": "chicago", "notes": "footnotes"}):
+        assert "notes:" not in folio_core._typst_wrapper(y, "body.typ"), y
+    src = (_TEMPLATES_DIR / "turabian.typ").read_text(encoding="utf-8")
+    assert 'notes: "footnotes"' in src and "notes-section()" in src
+    # The Word filter runs after citeproc and places Notes before the
+    # bibliography, typed or generated.
+    assert "Note = function" in folio_core._LUA_ENDNOTES
+    assert 'block.identifier == "refs"' in folio_core._LUA_ENDNOTES
