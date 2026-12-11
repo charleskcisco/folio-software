@@ -7,6 +7,7 @@ import { Service, ServiceError, CHANGED_ON_DISK } from "./service";
 import { createEditor, type Editor } from "./editor";
 import { rank } from "./rules";
 import { bindable, comboFromEvent, formatCombo, RESERVED } from "./keys";
+import type { EditorState } from "@codemirror/state";
 import { applyFont, availableFonts, DEFAULT_FONT, FONTS, installed, stackFor } from "./fonts";
 import "./gui.css";
 
@@ -52,7 +53,17 @@ type Doc = {
   conflict: boolean;   // changed on disk since; autosave paused
   saving: boolean;
 };
-let doc: Doc | null = null;
+let doc: Doc | null = null;     // the active tab's note
+
+// Tabs: each holds a note and, while it is not the one shown, its whole
+// editor state -- text, cursor, undo history, folds. The shown tab's state
+// lives in the editor itself (state: null). A tab is saved when it is put
+// aside, so only the shown one can have unsaved typing.
+type Tab = { doc: Doc; state: EditorState | null; scroll: number };
+let tabs: Tab[] = [];
+let active = -1;
+// This window's name: "main" for the first, then one per window opened.
+let windowLabel = "main";
 
 // The frontmatter block, as folio_core.parse_yaml_frontmatter finds it.
 const FM = /^---\n[\s\S]*?\n---\n?/;
@@ -126,7 +137,7 @@ function shortDate(epochSecs: number): string {
 
 // ── Layout ───────────────────────────────────────────────────────────────
 
-let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: HTMLElement,
+let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $tabs: HTMLElement, $main: HTMLElement,
   $editorWrap: HTMLElement, editor: Editor, $details: HTMLElement,
   $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement, $exportsView: HTMLElement,
   $findBar: HTMLElement;
@@ -164,10 +175,11 @@ function buildLayout() {
     sidebarResizer(),
   );
   $crumb = el("div", { class: "crumb", "data-tauri-drag-region": "" });
+  $tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Open notes", hidden: true });
   const toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
     el("button", { class: "icon-btn plain", "aria-label": "Show or hide the sidebar",
       title: `Sidebar (${SIDEBAR_KEY})`, onClick: () => toggleSidebar() }, icon("sidebar")),
-    $crumb,
+    $tabs, $crumb,
     el("button", { class: "toolbar-cmd", title: `Commands (${MOD}P)`, onClick: openPalette },
       "Commands", el("span", { class: "shortcut", text: `${MOD}P` })));
   $banner = el("div", { class: "banner", hidden: true });
@@ -275,7 +287,10 @@ function renderList() {
   const label = (n: Note) => (S.sidebarLabel === "title" && n.title) || n.name;
   const row = (n: Note) => el("button", {
     class: "row" + (doc?.path === n.path && S.view === "editor" ? " on" : ""),
-    title: n.name, onClick: () => openNote(n.path), onContextmenu: (e: MouseEvent) => noteMenu(n, e),
+    title: n.name,
+    onClick: (e: MouseEvent) => openNote(n.path, (isMac ? e.metaKey : e.ctrlKey) ? "tab" : "here"),
+    onAuxclick: (e: MouseEvent) => { if (e.button === 1) { e.preventDefault(); openNote(n.path, "tab"); } },
+    onContextmenu: (e: MouseEvent) => noteMenu(n, e),
   }, el("span", { class: "name", text: label(n) }), el("span", { class: "date", text: shortDate(n.modified) }));
   if (pinned.length) {
     $list.append(el("div", { class: "heading", text: "Pinned" }), ...pinned.map(row));
@@ -291,74 +306,233 @@ function currentText(): string {
   return doc ? doc.fm + editor.getText() : "";
 }
 
-async function openNote(path: string) {
-  if (doc && doc.path === path && S.view === "editor") return;
-  if (!(await leaveNote())) return;
+function syncDoc() { doc = active >= 0 ? tabs[active].doc : null; }
+
+/** A tab's full text, wherever its editor state is. */
+function tabText(t: Tab): string {
+  if (t.state === null) return currentText();
+  return t.doc.fm + t.state.doc.toString();
+}
+
+/** Put the shown tab's editor state aside. */
+function stashActive() {
+  const t = tabs[active];
+  if (!t || t.state !== null) return;
+  t.state = editor.saveState();
+  t.scroll = $editorWrap.scrollTop;
+}
+
+/** Show tab i (its state is put into the editor). */
+function display(i: number) {
+  active = i;
+  syncDoc();
+  const t = tabs[i];
+  if (t.state !== null) { editor.restoreState(t.state); t.state = null; }
+  setView("editor");
+  $editorWrap.scrollTop = t.scroll;
+  renderDetails();
+  renderBanner();
+  renderList();
+  renderTabs();
+  editor.focus();
+  scheduleSpelling(0);
+  if (S.panel) renderPanel();
+  updateCounts();
+  rememberTabs();
+}
+
+async function switchTab(i: number) {
+  if (i < 0 || i >= tabs.length) return;
+  if (i === active && S.view === "editor") return;
+  if (i !== active) {
+    if (doc && !doc.conflict) await save();
+    stashActive();
+  }
+  display(i);
+}
+
+/** Open a note: in the shown tab ("here"), or a new tab beside it. A note
+ *  already open in a tab is switched to rather than opened twice. */
+async function openNote(path: string, where: "here" | "tab" = "here") {
+  const open = tabs.findIndex((t) => t.doc.path === path);
+  if (open >= 0) { await switchTab(open); return; }
   try {
     const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path });
     const n = S.notes.find((x) => x.path === path);
     const { fm, body } = split(r.text);
-    doc = { path, name: n?.name ?? path.split(/[\\/]/).pop()!.replace(/\.md$/, ""), fm,
-            mtime: r.mtime_ns, saved: r.text, conflict: false, saving: false };
-    editor.setText(body);
-    setView("editor");
-    renderDetails();
-    renderBanner();
-    renderList();
-    editor.focus();
-    scheduleSpelling(0);
-    if (S.panel) renderPanel();
-    updateCounts();
+    const d: Doc = { path, name: n?.name ?? path.split(/[\\/]/).pop()!.replace(/\.md$/, ""), fm,
+                     mtime: r.mtime_ns, saved: r.text, conflict: false, saving: false };
+    const tab: Tab = { doc: d, state: editor.newState(body), scroll: 0 };
+    if (active < 0) {
+      tabs = [tab];
+      display(0);
+    } else if (where === "tab") {
+      if (doc && !doc.conflict) await save();
+      stashActive();
+      tabs.splice(active + 1, 0, tab);
+      display(active + 1);
+    } else {
+      if (!(await releaseDoc(tabs[active].doc, currentText()))) return;
+      tabs[active] = tab;
+      display(active);
+    }
   } catch (e) {
     fail(e);
   }
 }
 
-/** Save and close the open note; false if it could not be left safely. */
-async function leaveNote(): Promise<boolean> {
-  if (!doc) return true;
-  const text = currentText();
-  if (doc.conflict) {
+/** Save a note for the last time and tell the service it is closed; false
+ *  if it could not be left safely. */
+async function releaseDoc(d: Doc, text: string): Promise<boolean> {
+  for (let i = 0; i < 40 && d.saving; i++) await new Promise((r) => setTimeout(r, 50));
+  if (d.conflict) {
     // As the terminal does: never overwrite a synced edit, never drop ours.
-    if (text !== doc.saved) {
-      const r = await svc.call<{ name: string }>("notes.conflict_copy", { path: doc.path, text });
+    if (text !== d.saved) {
+      const r = await svc.call<{ name: string }>("notes.conflict_copy", { path: d.path, text });
       toast(`Sync conflict — your version was saved as “${r.name}”.`, 6000);
     }
-  } else if (text !== doc.saved && !(await save())) {
+  } else if (text !== d.saved && !(await saveDoc(d, text))) {
     return false;
   }
-  await svc.call("notes.close", { path: doc.path, text }).catch(() => {});
-  doc = null;
+  await svc.call("notes.close", { path: d.path, text }).catch(() => {});
   return true;
 }
 
+/** Close tab i, saving it first. */
+async function closeTab(i: number): Promise<boolean> {
+  const t = tabs[i];
+  if (!t) return true;
+  if (!(await releaseDoc(t.doc, tabText(t)))) return false;
+  const wasShown = i === active && S.view === "editor";
+  tabs.splice(i, 1);
+  if (!tabs.length) {
+    active = -1;
+    syncDoc();
+    if (S.view === "editor") setView("empty");
+    renderList(); renderTabs(); rememberTabs();
+    return true;
+  }
+  if (i === active) {
+    active = Math.min(i, tabs.length - 1);
+    if (wasShown) display(active);
+    else { syncDoc(); renderTabs(); rememberTabs(); }
+  } else {
+    if (i < active) active--;
+    renderTabs(); rememberTabs();
+  }
+  return true;
+}
+
+async function closeActiveTab() {
+  if (active >= 0 && S.view === "editor") { await closeTab(active); return; }
+  // Nothing to close here: close the window, as ⌘W does in any Mac app.
+  if ("__TAURI_INTERNALS__" in window) {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    getCurrentWindow().close();
+  }
+}
+
+function cycleTab(step: number) {
+  if (tabs.length < 2 && S.view === "editor") return;
+  if (!tabs.length) return;
+  switchTab(((active + step) % tabs.length + tabs.length) % tabs.length);
+}
+
+/** Leave the shown note before showing something else in its place. */
+async function leaveNote(): Promise<boolean> {
+  if (!doc) return true;
+  return doc.conflict || (await save());
+}
+
 async function save(force = false): Promise<boolean> {
-  if (!doc || doc.saving) return false;
-  const text = currentText();
-  if (text === doc.saved && !force) return true;
-  doc.saving = true;
+  if (!doc) return false;
+  return saveDoc(doc, currentText(), force);
+}
+
+async function saveDoc(d: Doc, text: string, force = false): Promise<boolean> {
+  if (d.saving) return false;
+  if (text === d.saved && !force) return true;
+  d.saving = true;
   renderStatus();
-  const path = doc.path;
   try {
     const r = await svc.call<{ mtime_ns: string }>("notes.save",
-      { path, text, base_mtime_ns: doc.mtime, force });
-    if (doc && doc.path === path) {
-      doc.mtime = r.mtime_ns;
-      doc.saved = text;
-      doc.conflict = false;
-    }
+      { path: d.path, text, base_mtime_ns: d.mtime, force });
+    d.mtime = r.mtime_ns;
+    d.saved = text;
+    d.conflict = false;
     refreshList();
     return true;
   } catch (e) {
-    if (e instanceof ServiceError && e.code === CHANGED_ON_DISK && doc && doc.path === path) {
-      doc.conflict = true;
-      renderBanner();
+    if (e instanceof ServiceError && e.code === CHANGED_ON_DISK) {
+      d.conflict = true;
+      if (d === doc) renderBanner();
     } else fail(e);
     return false;
   } finally {
-    if (doc && doc.path === path) doc.saving = false;
+    d.saving = false;
     renderStatus();
   }
+}
+
+// ── The tab strip ────────────────────────────────────────────────────────
+
+function renderTabs() {
+  $tabs.innerHTML = "";
+  $tabs.hidden = !tabs.length;
+  tabs.forEach((t, i) => {
+    const on = i === active && S.view === "editor";
+    const close = el("span", { class: "tab-close", role: "button", "aria-label": `Close ${t.doc.name}`,
+      title: `Close (${MOD}W)` }, icon("close", 12));
+    close.addEventListener("click", (e) => { e.stopPropagation(); closeTab(i); });
+    const tab = el("button", { class: "tab" + (on ? " on" : ""), title: t.doc.name,
+      "aria-pressed": on ? "true" : "false",
+      onClick: () => switchTab(i),
+      onAuxclick: (e: MouseEvent) => { if (e.button === 1) { e.preventDefault(); closeTab(i); } },
+    }, el("span", { class: "tab-name", text: tabLabel(t) }), close);
+    $tabs.append(tab);
+  });
+  $tabs.append(el("button", { class: "icon-btn plain tab-new", "aria-label": "Open a note in a new tab",
+    title: `Open in a new tab (${MOD}T)`, onClick: quickOpen }, icon("plus", 14)));
+  $tabs.querySelector(".tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function tabLabel(t: Tab): string {
+  const n = S.notes.find((x) => x.path === t.doc.path);
+  return (S.sidebarLabel === "title" && n?.title) || t.doc.name.split("/").pop()!;
+}
+
+/** Pick a note to open in a new tab. */
+function quickOpen() {
+  picker<Note>({
+    label: "Open in a new tab", placeholder: "Open a note in a new tab", empty: "No notes yet.",
+    items: S.notes.map((n) => ({
+      label: (S.sidebarLabel === "title" && n.title) || n.name,
+      hint: shortDate(n.modified),
+      search: `${n.title ?? ""} ${n.name}`,
+      run: () => openNote(n.path, "tab"),
+    })),
+  });
+}
+
+// Each window remembers its tabs, and reopens them next time.
+function rememberTabs() {
+  localStorage.setItem(`folio.tabs.${windowLabel}`,
+    JSON.stringify({ paths: tabs.map((t) => t.doc.path), active }));
+}
+
+async function restoreTabs() {
+  let saved: { paths?: string[]; active?: number } = {};
+  try { saved = JSON.parse(localStorage.getItem(`folio.tabs.${windowLabel}`) || "{}"); } catch { /* none */ }
+  const paths = (saved.paths ?? []).filter((p) => S.notes.some((n) => n.path === p));
+  for (const p of paths) {
+    try {
+      const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path: p });
+      const { fm, body } = split(r.text);
+      tabs.push({ doc: { path: p, name: noteName(p), fm, mtime: r.mtime_ns, saved: r.text,
+        conflict: false, saving: false }, state: editor.newState(body), scroll: 0 });
+    } catch { /* gone since */ }
+  }
+  if (tabs.length) display(Math.min(Math.max(0, saved.active ?? 0), tabs.length - 1));
 }
 
 function renderBanner() {
@@ -544,7 +718,9 @@ function renderStatus() {
 }
 
 function renderCrumb() {
-  $crumb.textContent = S.view === "exports" ? "Exports" : doc ? `${doc.name}.md` : "";
+  // The tabs name the notes; the crumb names anything else on show.
+  $crumb.textContent = S.view === "exports" ? "Exports" : "";
+  if ($tabs) renderTabs();
 }
 
 // ── Side panels: outline, history, spelling ──────────────────────────────
@@ -820,6 +996,93 @@ function onCommandKey(e: KeyboardEvent) {
   cmd.run();
 }
 
+// ── Windows and the menu bar ─────────────────────────────────────────────
+
+async function newWindow(note?: string) {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  if (note) {
+    // A note moves to the new window rather than being open in two.
+    const i = tabs.findIndex((t) => t.doc.path === note);
+    if (i >= 0 && !(await closeTab(i))) return;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("window_new", { note: note ?? null }).catch(fail);
+}
+
+async function closeWindow() {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  getCurrentWindow().close();
+}
+
+/** Undo or redo in whatever has focus: the editor's own history, or a
+ *  field's. (The menu's Undo would otherwise reach only the webview's.) */
+function undoRedo(redo: boolean) {
+  if (editor.view.hasFocus) {
+    import("@codemirror/commands").then((c) => (redo ? c.redo : c.undo)(editor.view));
+  } else document.execCommand(redo ? "redo" : "undo");
+}
+
+/** Run a command from the Mac menu bar. */
+function runMenu(id: string) {
+  const overlayOpen = !document.getElementById("overlay")!.hidden;
+  if (id === "undo" || id === "redo") { undoRedo(id === "redo"); return; }
+  if (overlayOpen) return;                 // a dialog is up: leave it be
+  const needsNote = (f: (path: string) => unknown) => () => {
+    if (doc && S.view === "editor") f(doc.path); else toast("Open a note first.");
+  };
+  const inEditor = (f: () => unknown) => () => { if (editor.view.hasFocus) f(); };
+  const actions: Record<string, () => unknown> = {
+    settings: openSettings,
+    "new-note": newNote,
+    "new-tab": quickOpen,
+    "new-window": () => newWindow(),
+    "close-tab": closeActiveTab,
+    "close-window": closeWindow,
+    save: () => save(doc?.conflict ?? false).then(renderBanner),
+    rename: needsNote(renameNote),
+    duplicate: needsNote(duplicateNote),
+    reveal: needsNote((path) => svc.call("files.reveal", { path })),
+    trash: needsNote(trashNote),
+    bold: inEditor(() => editCommand("edit.bold").catch(fail)),
+    italic: inEditor(() => editCommand("edit.italic").catch(fail)),
+    sidebar: () => toggleSidebar(),
+    palette: openPalette,
+    "fold-all": () => editor.foldHeadings(true),
+    "unfold-all": () => editor.foldHeadings(false),
+    "next-tab": () => cycleTab(1),
+    "prev-tab": () => cycleTab(-1),
+    help: () => import("@tauri-apps/plugin-opener")
+      .then((o) => o.openUrl("https://github.com/charleskcisco/folio-software")).catch(fail),
+  };
+  if (actions[id]) { actions[id](); return; }
+  const cmd = commands().find((c) => c.id === id);
+  if (!cmd) return;
+  if (cmd.when && !cmd.when()) return;
+  if (S.view !== "editor" || !doc) { toast("Open a note first."); return; }
+  cmd.run();
+}
+
+/** A hotkey as the menu bar writes it: "Mod+Shift+K" -> "CmdOrCtrl+Shift+K". */
+function menuAccelerator(combo: string): string | null {
+  if (!combo) return null;
+  const names: Record<string, string> = {
+    ",": "Comma", ".": "Period", "/": "Slash", "\\": "Backslash", ";": "Semicolon", "'": "Quote",
+    "[": "BracketLeft", "]": "BracketRight", "-": "Minus", "=": "Equal", "`": "Backquote",
+    Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight",
+  };
+  return combo.split("+").map((p) => p === "Mod" ? "CmdOrCtrl" : names[p] ?? p).join("+");
+}
+
+/** Give the menu bar the commands' current hotkeys, and say which apply. */
+async function syncMenu() {
+  if (!isMac || !("__TAURI_INTERNALS__" in window)) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("menu_sync", { items: commands().map((c) => ({
+    id: c.id, accelerator: menuAccelerator(keyFor(c.id)), enabled: !c.when || c.when(),
+  })) }).catch(() => {});
+}
+
 // ── Pickers: the palette, citations, the outline ─────────────────────────
 
 type PickItem<T = unknown> = {
@@ -973,21 +1236,22 @@ async function renameNote(path: string) {
   const old = noteName(path);
   const name = await prompt("Rename note", "Name", old, "Rename");
   if (!name || name === old) return;
-  const open = doc?.path === path;
-  if (open && !(await save())) return;
+  const open = tabs.find((t) => t.doc.path === path);
+  if (open && !(await saveDoc(open.doc, tabText(open)))) return;
   try {
     const n = await svc.call<Note>("notes.rename", { path, name });
-    if (open && doc) {
-      doc.path = n.path; doc.name = n.name;
-      doc.mtime = (await svc.call<{ mtime_ns: string }>("notes.read", { path: n.path })).mtime_ns;
-      renderCrumb();
+    if (open) {
+      open.doc.path = n.path; open.doc.name = n.name;
+      open.doc.mtime = (await svc.call<{ mtime_ns: string }>("notes.read", { path: n.path })).mtime_ns;
+      renderCrumb(); rememberTabs();
     }
     await refreshList();
   } catch (e) { fail(e); }
 }
 
 async function duplicateNote(path: string) {
-  if (doc?.path === path) await save();
+  const open = tabs.find((t) => t.doc.path === path);
+  if (open) await saveDoc(open.doc, tabText(open));
   try {
     const r = await svc.call<{ name: string }>("notes.duplicate", { path });
     toast(`Copied to “${r.name}”.`);
@@ -1002,13 +1266,10 @@ async function pinNote(path: string, pinned: boolean) {
 
 async function trashNote(path: string) {
   const name = noteName(path);
-  if (doc?.path === path) {
-    await save();
-    await svc.call("notes.close", { path, text: currentText() }).catch(() => {});
-  }
+  const open = tabs.findIndex((t) => t.doc.path === path);
+  if (open >= 0 && !(await closeTab(open))) return;
   try {
     await svc.call("notes.trash", { path });
-    if (doc?.path === path) { doc = null; setView("empty"); }
     toast(`Moved “${name}” to the trash.`);
     refreshList();
   } catch (e) { fail(e); }
@@ -1021,6 +1282,9 @@ type MenuAction = { label: string; run: () => void } | "-";
 async function noteMenu(n: Note, e: MouseEvent) {
   e.preventDefault();
   const actions: MenuAction[] = [
+    { label: "Open in New Tab", run: () => openNote(n.path, "tab") },
+    ...("__TAURI_INTERNALS__" in window ? [{ label: "Open in New Window", run: () => newWindow(n.path) }] : []),
+    "-",
     { label: n.pinned ? "Unpin" : "Pin", run: () => pinNote(n.path, !n.pinned) },
     { label: "Rename…", run: () => renameNote(n.path) },
     { label: "Duplicate", run: () => duplicateNote(n.path) },
@@ -1154,6 +1418,7 @@ function exported(path: string) {
 
 async function showExports() {
   if (!(await leaveNote())) return;
+  stashActive();
   setView("exports");
   renderList();
   const files = await svc.call<{ path: string; name: string; kind: string; modified: number }[]>("exports.list");
@@ -1220,6 +1485,26 @@ function onKey(e: KeyboardEvent) {
   if ((isMac ? e.metaKey && e.ctrlKey && e.code === "KeyS" : e.ctrlKey && e.key === "\\")) {
     e.preventDefault(); toggleSidebar(); return;
   }
+  // Ctrl+Tab and Ctrl+Shift+Tab move between tabs, on a Mac too.
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
+    e.preventDefault(); cycleTab(e.shiftKey ? -1 : 1); return;
+  }
+  if (mod && !e.altKey && !(isMac && e.ctrlKey)) {
+    // ⌘1-⌘8 pick a tab; ⌘9 the last, as in a browser.
+    if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey && tabs.length) {
+      e.preventDefault();
+      const n = Number(e.code.slice(5));
+      switchTab(n === 9 ? tabs.length - 1 : Math.min(n, tabs.length) - 1);
+      return;
+    }
+    if (e.shiftKey && (e.code === "BracketRight" || e.code === "BracketLeft")) {
+      e.preventDefault(); cycleTab(e.code === "BracketRight" ? 1 : -1); return;
+    }
+    if (e.shiftKey && e.code === "KeyN") { e.preventDefault(); newWindow(); return; }
+    if (e.shiftKey && e.code === "KeyW") { e.preventDefault(); closeWindow(); return; }
+    if (!e.shiftKey && e.code === "KeyW") { e.preventDefault(); closeActiveTab(); return; }
+    if (!e.shiftKey && e.code === "KeyT") { e.preventDefault(); quickOpen(); return; }
+  }
   if (!mod || e.altKey || (isMac && e.ctrlKey)) return;
   const k = e.key.toLowerCase();
   // The app menu has no Undo item -- see lib.rs -- so the webview does it
@@ -1244,6 +1529,7 @@ function startAutosave() {
 
 async function setSetting(key: string, value: unknown) {
   await svc.call("config.set", { key, value }).catch(fail);
+  if (key === "keybindings" || key === "citations") syncMenu();
 }
 
 /** A row of mutually exclusive buttons, like the Document details form's. */
@@ -1556,11 +1842,14 @@ async function openSettings() {
  *  throws, and gives up after a few seconds so closing can't hang. */
 async function flush() {
   const attempt = (async () => {
-    for (let i = 0; i < 40 && doc?.saving; i++) await new Promise((r) => setTimeout(r, 50));
-    if (doc && !doc.conflict) await save();
-    else if (doc?.conflict && currentText() !== doc.saved) {
-      // Changed on disk and here: keep both, as leaving the note does.
-      await svc.call("notes.conflict_copy", { path: doc.path, text: currentText() });
+    for (const t of tabs) {
+      const d = t.doc, text = tabText(t);
+      for (let i = 0; i < 40 && d.saving; i++) await new Promise((r) => setTimeout(r, 50));
+      if (!d.conflict) await saveDoc(d, text);
+      else if (text !== d.saved) {
+        // Changed on disk and here: keep both, as leaving the note does.
+        await svc.call("notes.conflict_copy", { path: d.path, text });
+      }
     }
   })().catch(() => {});
   await Promise.race([attempt, new Promise((r) => setTimeout(r, 2500))]);
@@ -1572,12 +1861,19 @@ async function saveBeforeClosing() {
   const { listen } = await import("@tauri-apps/api/event");
   const { invoke } = await import("@tauri-apps/api/core");
   await getCurrentWindow().onCloseRequested(async () => { await flush(); });
-  await listen("folio://save-and-quit", async () => { await flush(); await invoke("app_exit"); });
+  await listen("folio://save-and-quit", async () => { await flush(); await invoke("window_saved"); });
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  // Menu commands come to the window in front only.
+  await getCurrentWebviewWindow().listen<string>("folio://menu", (e) => runMenu(e.payload));
 }
 
 // ── Start ────────────────────────────────────────────────────────────────
 
 export async function start() {
+  if ("__TAURI_INTERNALS__" in window) {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    windowLabel = getCurrentWindow().label;
+  }
   buildLayout();
   toggleSidebar(localStorage.getItem("folio.sidebar") !== "hidden");
   setSidebarWidth(Number(localStorage.getItem("folio.sidebarWidth")) || SIDEBAR_W.normal);
@@ -1614,11 +1910,21 @@ export async function start() {
   window.addEventListener("keydown", onCommandKey, true);
   window.addEventListener("keydown", onKey);
   await refreshList();
+  // The first window reopens its tabs; a new window opens the note it was
+  // opened for, if any.
+  let first: string | null = null;
+  if ("__TAURI_INTERNALS__" in window && windowLabel !== "main") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    first = await invoke<string | null>("window_initial_note").catch(() => null);
+  }
+  if (first) await openNote(first);
+  else if (windowLabel === "main") await restoreTabs();
+  syncMenu();
   // Autosave on Folio's own interval (0 = off); the list follows the
   // vault the way the terminal's watcher does.
   startAutosave();
   await saveBeforeClosing();
   window.setInterval(() => { if (document.hasFocus()) refreshList(); }, 30_000);
   window.addEventListener("blur", () => { if (doc && !doc.conflict) save(); });
-  $search.focus();
+  if (!doc) $search.focus();
 }

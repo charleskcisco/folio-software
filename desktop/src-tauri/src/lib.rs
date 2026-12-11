@@ -58,10 +58,18 @@ use std::sync::atomic::Ordering;
 /// saved. If it never answers -- the service died, say -- quit anyway
 /// after three seconds. A second request while one is pending is ignored.
 fn save_then_quit(app: &tauri::AppHandle) {
-    use tauri::Emitter;
+    use tauri::{Emitter, Manager};
     if QUITTING.swap(true, Ordering::SeqCst) {
         return;
     }
+    // Every window saves its own tabs; the app quits when the last has
+    // said so (window_saved), or after the timeout below.
+    let labels: Vec<String> = app.webview_windows().into_keys().collect();
+    if labels.is_empty() {
+        app.exit(0);
+        return;
+    }
+    *SAVING_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()) = labels;
     let _ = app.emit("folio://save-and-quit", ());
     let handle = app.clone();
     std::thread::spawn(move || {
@@ -70,10 +78,247 @@ fn save_then_quit(app: &tauri::AppHandle) {
     });
 }
 
+static SAVING_WINDOWS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// The desktop interface has saved; quit for real.
 #[tauri::command]
 fn app_exit(app: tauri::AppHandle) {
     app.exit(0);
+}
+
+/// One window has saved while quitting; quit once they all have.
+#[tauri::command]
+fn window_saved(app: tauri::AppHandle, window: tauri::WebviewWindow) {
+    let mut waiting = SAVING_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    waiting.retain(|l| l != window.label());
+    if waiting.is_empty() {
+        app.exit(0);
+    }
+}
+
+// ── Windows ─────────────────────────────────────────────────────────────
+
+static NEXT_WINDOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
+/// A note each new window opens first, by window label, until it asks.
+static INITIAL_NOTES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Build a window from the "main" entry in tauri.conf.json, under `label`.
+///
+/// Every window gets the WKWebViewConfiguration that declines Apple
+/// Intelligence Writing Tools (see setup), so this runs on the main thread.
+fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f64)>) -> Result<(), String> {
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .cloned()
+        .ok_or("no window labelled 'main' in tauri.conf.json")?;
+    config.label = label.to_string();
+    if let Some((x, y)) = offset_from {
+        // Cascade from the window it was opened from, as Mac apps do.
+        config.x = Some(x + 28.0);
+        config.y = Some(y + 28.0);
+        config.center = false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::msg_send;
+        use objc2::MainThreadMarker;
+        use objc2_web_kit::WKWebViewConfiguration;
+        let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+        let wk_config = unsafe { WKWebViewConfiguration::new(mtm) };
+        // NSWritingToolsBehaviorNone
+        let _: () = unsafe { msg_send![&*wk_config, setWritingToolsBehavior: -1isize] };
+        tauri::WebviewWindowBuilder::from_config(app, &config)
+            .map_err(|e| e.to_string())?
+            .with_webview_configuration(wk_config)
+            .build()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::WebviewWindowBuilder::from_config(app, &config)
+            .map_err(|e| e.to_string())?
+            .build()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Open another window, optionally showing `note` first.
+#[tauri::command]
+fn window_new(app: tauri::AppHandle, window: tauri::WebviewWindow, note: Option<String>) -> Result<(), String> {
+    let label = format!("w{}", NEXT_WINDOW.fetch_add(1, Ordering::SeqCst));
+    if let Some(n) = note {
+        INITIAL_NOTES.lock().unwrap_or_else(|e| e.into_inner()).push((label.clone(), n));
+    }
+    let from = window.outer_position().ok().zip(window.scale_factor().ok())
+        .map(|(p, s)| (p.x as f64 / s, p.y as f64 / s));
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if let Err(e) = build_window(&handle, &label, from) {
+            eprintln!("[folio] could not open a window: {e}");
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// The note this window was opened to show, if any (asked once).
+#[tauri::command]
+fn window_initial_note(window: tauri::WebviewWindow) -> Option<String> {
+    let mut notes = INITIAL_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    let i = notes.iter().position(|(l, _)| l == window.label())?;
+    Some(notes.remove(i).1)
+}
+
+// ── The Mac menu bar (desktop interface) ────────────────────────────────
+
+/// The menu items whose shortcut or availability the interface changes:
+/// the rebindable commands, and Insert Citation (off until turned on).
+#[cfg(target_os = "macos")]
+static MENU_ITEMS: std::sync::Mutex<Vec<(String, tauri::menu::MenuItem<tauri::Wry>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[derive(serde::Deserialize)]
+struct MenuState {
+    id: String,
+    accelerator: Option<String>,
+    enabled: bool,
+}
+
+/// Set menu items' shortcuts (as the Hotkeys settings have them) and
+/// whether they are available.
+#[tauri::command]
+fn menu_sync(items: Vec<MenuState>) {
+    #[cfg(target_os = "macos")]
+    {
+        let menu = MENU_ITEMS.lock().unwrap_or_else(|e| e.into_inner());
+        for it in items {
+            if let Some((_, item)) = menu.iter().find(|(id, _)| *id == it.id) {
+                let _ = item.set_accelerator(it.accelerator.as_deref());
+                let _ = item.set_enabled(it.enabled);
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = items;
+}
+
+#[cfg(target_os = "macos")]
+fn gui_menu(h: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as P, Submenu};
+    let mut kept = MENU_ITEMS.lock().unwrap_or_else(|e| e.into_inner());
+    kept.clear();
+    // Every item's id is "m:<command>"; the front window's interface runs it.
+    let mut item = |id: &str, text: &str, accel: Option<&str>| -> tauri::Result<MenuItem<tauri::Wry>> {
+        let it = MenuItem::with_id(h, format!("m:{id}"), text, true, accel)?;
+        kept.push((id.to_string(), it.clone()));
+        Ok(it)
+    };
+    let sep = || P::separator(h);
+
+    let app = Submenu::with_items(h, "Folio", true, &[
+        &P::about(h, Some("About Folio"), None)?,
+        &sep()?,
+        &item("settings", "Settings…", Some("CmdOrCtrl+,"))?,
+        &sep()?,
+        &P::services(h, None)?,
+        &sep()?,
+        &P::hide(h, None)?,
+        &P::hide_others(h, None)?,
+        &P::show_all(h, None)?,
+        &sep()?,
+        &MenuItem::with_id(h, "folio-quit", "Quit Folio", true, Some("CmdOrCtrl+Q"))?,
+    ])?;
+    let file = Submenu::with_items(h, "File", true, &[
+        &item("new-note", "New Note…", Some("CmdOrCtrl+N"))?,
+        &item("new-tab", "Open in New Tab…", Some("CmdOrCtrl+T"))?,
+        &item("new-window", "New Window", Some("CmdOrCtrl+Shift+N"))?,
+        &sep()?,
+        &item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?,
+        &item("close-window", "Close Window", Some("CmdOrCtrl+Shift+W"))?,
+        &sep()?,
+        &item("save", "Save", Some("CmdOrCtrl+S"))?,
+        &sep()?,
+        &item("export-pdf", "Export as PDF", None)?,
+        &item("export-docx", "Export as Word Document", None)?,
+        &sep()?,
+        &item("history", "Version History…", None)?,
+        &sep()?,
+        &item("rename", "Rename…", None)?,
+        &item("duplicate", "Duplicate", None)?,
+        &item("reveal", "Show in Finder", None)?,
+        &item("trash", "Move to Trash", None)?,
+    ])?;
+    let edit = Submenu::with_items(h, "Edit", true, &[
+        &item("undo", "Undo", Some("CmdOrCtrl+Z"))?,
+        &item("redo", "Redo", Some("CmdOrCtrl+Shift+Z"))?,
+        &sep()?,
+        &P::cut(h, None)?,
+        &P::copy(h, None)?,
+        &P::paste(h, None)?,
+        &P::select_all(h, None)?,
+        &sep()?,
+        &item("find", "Find and Replace…", None)?,
+        &sep()?,
+        &item("bold", "Bold", Some("CmdOrCtrl+B"))?,
+        &item("italic", "Italic", Some("CmdOrCtrl+I"))?,
+        &item("footnote", "Insert Footnote", None)?,
+        &item("citation", "Insert Citation…", None)?,
+        &sep()?,
+        &item("spell", "Check Spelling", None)?,
+    ])?;
+    let view = Submenu::with_items(h, "View", true, &[
+        &item("sidebar", "Show or Hide Sidebar", Some("CmdOrCtrl+Ctrl+S"))?,
+        &item("outline", "Outline…", None)?,
+        &item("palette", "Commands…", Some("CmdOrCtrl+P"))?,
+        &sep()?,
+        &item("fold-all", "Collapse All Headings", None)?,
+        &item("unfold-all", "Expand All Headings", None)?,
+        &sep()?,
+        &P::fullscreen(h, None)?,
+    ])?;
+    let window = Submenu::with_items(h, "Window", true, &[
+        &P::minimize(h, None)?,
+        &P::maximize(h, None)?,
+        &sep()?,
+        &item("next-tab", "Show Next Tab", Some("CmdOrCtrl+Shift+BracketRight"))?,
+        &item("prev-tab", "Show Previous Tab", Some("CmdOrCtrl+Shift+BracketLeft"))?,
+        &sep()?,
+        &P::bring_all_to_front(h, None)?,
+    ])?;
+    window.set_as_windows_menu_for_nsapp()?;
+    let help = Submenu::with_items(h, "Help", true, &[
+        &item("help", "Folio on GitHub", None)?,
+    ])?;
+    help.set_as_help_menu_for_nsapp()?;
+    Menu::with_items(h, &[&app, &file, &edit, &view, &window, &help])
+}
+
+/// Hand a menu command to the window in front.
+#[cfg(target_os = "macos")]
+fn send_menu_command(app: &tauri::AppHandle, command: &str) {
+    use tauri::{Emitter, Manager};
+    let windows = app.webview_windows();
+    let target = windows
+        .values()
+        .find(|w| w.is_focused().unwrap_or(false))
+        .or_else(|| windows.get("main"))
+        .or_else(|| windows.values().next());
+    match target {
+        Some(w) => { let _ = app.emit_to(w.label(), "folio://menu", command); }
+        // No window left: only these make sense, and they need one.
+        None if command == "new-window" || command == "new-note" => {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let label = format!("w{}", NEXT_WINDOW.fetch_add(1, Ordering::SeqCst));
+                let _ = build_window(&handle, &label, None);
+            });
+        }
+        None => {}
+    }
 }
 
 #[tauri::command(async)]
@@ -191,8 +436,11 @@ pub fn run() {
             // terminal keeps the standard one.
             let standard_quit = PredefinedMenuItem::quit(h, None)?;
             let saving_quit = MenuItem::with_id(h, "folio-quit", "Quit Folio", true, Some("CmdOrCtrl+Q"))?;
-            let quit: &dyn IsMenuItem<_> =
-                if ui_mode() == "gui" { &saving_quit } else { &standard_quit };
+            if ui_mode() == "gui" {
+                let _ = &saving_quit;
+                return gui_menu(h);
+            }
+            let quit: &dyn IsMenuItem<_> = &standard_quit;
             let app = Submenu::with_items(
                 h,
                 "Folio",
@@ -220,8 +468,11 @@ pub fn run() {
             Menu::with_items(h, &[&app, &edit])
         });
         builder = builder.on_menu_event(|app, event| {
-            if event.id() == "folio-quit" {
+            let id = event.id().as_ref();
+            if id == "folio-quit" {
                 save_then_quit(app);
+            } else if let Some(command) = id.strip_prefix("m:") {
+                send_menu_command(app, command);
             }
         });
     }
@@ -239,51 +490,20 @@ pub fn run() {
             // afterwards. Every earlier attempt failed for that reason:
             // the web view genuinely does not respond to the selector,
             // because by then the decision has already been made.
-            #[cfg(target_os = "macos")]
-            {
-                use objc2::msg_send;
-                use objc2::MainThreadMarker;
-                use objc2_web_kit::WKWebViewConfiguration;
-
-                let config = app
-                    .config()
-                    .app
-                    .windows
-                    .iter()
-                    .find(|w| w.label == "main")
-                    .cloned()
-                    .ok_or("no window labelled 'main' in tauri.conf.json")?;
-
-                // setup() runs on the main thread, which is where AppKit
-                // objects must be created.
-                let mtm = MainThreadMarker::new()
-                    .ok_or("setup() was not on the main thread")?;
-                let wk_config = unsafe { WKWebViewConfiguration::new(mtm) };
-                // NSWritingToolsBehaviorNone
-                let _: () = unsafe { msg_send![&*wk_config, setWritingToolsBehavior: -1isize] };
-
-                tauri::WebviewWindowBuilder::from_config(app, &config)?
-                    .with_webview_configuration(wk_config)
-                    .build()?;
-            }
-
-            #[cfg(not(target_os = "macos"))]
-            {
-                let config = app
-                    .config()
-                    .app
-                    .windows
-                    .iter()
-                    .find(|w| w.label == "main")
-                    .cloned()
-                    .ok_or("no window labelled 'main' in tauri.conf.json")?;
-                tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
-            }
+            // setup() runs on the main thread, which build_window needs.
+            build_window(app.handle(), "main", None)?;
 
             Ok(())
         })
         .manage(PtySession::default())
         .manage(service::ServiceSession::default())
+        .on_window_event(|window, event| {
+            // A closed window's service has nothing left to serve.
+            if let tauri::WindowEvent::Destroyed = event {
+                use tauri::Manager;
+                window.state::<service::ServiceSession>().stop_window(window.label());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             folio_path,
             set_window_background,
@@ -294,6 +514,10 @@ pub fn run() {
             service_log_path,
             app_exit,
             app_restart,
+            window_saved,
+            window_new,
+            window_initial_note,
+            menu_sync,
             service::service_start,
             service::service_send,
         ])
@@ -307,6 +531,12 @@ pub fn run() {
             // The terminal interface's text lives in folio.py, which saves
             // for itself.
             if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+                use tauri::Manager;
+                // The last window has closed, having saved as it closed:
+                // nothing is left to ask, so quit now.
+                if app.webview_windows().is_empty() {
+                    return;
+                }
                 if ui_mode() == "gui" && !QUITTING.load(Ordering::SeqCst) {
                     api.prevent_exit();
                     save_then_quit(app);

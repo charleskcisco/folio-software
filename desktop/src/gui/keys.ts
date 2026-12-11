@@ -70,4 +70,8 @@ export const RESERVED = new Set([
   "Mod+P", "Mod+S", "Mod+N", "Mod+,", "Mod+B", "Mod+I", "Mod+Z", "Mod+Shift+Z", "Mod+Y",
   "Mod+C", "Mod+V", "Mod+X", "Mod+A", "Mod+Q", "Mod+W", "Mod+H", "Mod+M",
   isMac ? "Mod+Ctrl+S" : "Mod+\\", "Mod+Alt+H",
+  // Tabs and windows.
+  "Mod+T", "Mod+Shift+N", "Mod+Shift+W", "Mod+Shift+[", "Mod+Shift+]",
+  "Mod+1", "Mod+2", "Mod+3", "Mod+4", "Mod+5", "Mod+6", "Mod+7", "Mod+8", "Mod+9",
+  isMac ? "Ctrl+Tab" : "Mod+Tab", isMac ? "Ctrl+Shift+Tab" : "Mod+Shift+Tab",
 ]);
