@@ -602,12 +602,27 @@ class VaultStorage:
             counter += 1
         shutil.move(str(_win_long(entry.path)), str(_win_long(dest)))
 
-    def list_trash(self) -> list[Path]:
-        """Trashed notes, newest first."""
+    def trash_export(self, path: Path) -> Path:
+        """Move an exported PDF or Word file into the trash, beside the
+        trashed notes, so it can be restored to the exports folder."""
+        trash = self.vault_dir / ".trash"
+        trash.mkdir(parents=True, exist_ok=True)
+        dest = trash / path.name
+        counter = 2
+        while _win_long(dest).exists():
+            dest = trash / f"{path.stem} {counter}{path.suffix}"
+            counter += 1
+        shutil.move(str(_win_long(path)), str(_win_long(dest)))
+        return dest
+
+    def list_trash(self, exports: bool = False) -> list[Path]:
+        """Trashed notes, newest first; with exports, trashed PDF and Word
+        files too (the desktop's trash -- the deck's lists notes only)."""
         trash = self.vault_dir / ".trash"
         if not trash.is_dir():
             return []
-        files = [p for p in trash.glob("*.md") if not p.name.startswith(".")]
+        patterns = ("*.md", "*.pdf", "*.docx") if exports else ("*.md",)
+        files = [p for pat in patterns for p in trash.glob(pat) if not p.name.startswith(".")]
 
         def mtime(p):
             try:
@@ -620,20 +635,25 @@ class VaultStorage:
 
     def restore_trashed(self, trash_path: Path) -> Path:
         """Move a trashed note back into the vault root (the origin
-        folder isn't recorded), bumping the name on collision."""
-        dest = self.vault_dir / trash_path.name
+        folder isn't recorded), bumping the name on collision. A trashed
+        export goes back to its exports folder."""
+        home = {".pdf": self.pdf_dir, ".docx": self.docx_dir}.get(
+            trash_path.suffix.lower(), self.vault_dir)
+        home.mkdir(parents=True, exist_ok=True)
+        dest = home / trash_path.name
         counter = 2
         while _win_long(dest).exists():
-            dest = self.vault_dir / (
+            dest = home / (
                 f"{trash_path.stem} {counter}{trash_path.suffix}")
             counter += 1
         shutil.move(str(_win_long(trash_path)), str(_win_long(dest)))
         return _win_long(dest)
 
-    def empty_trash(self) -> int:
-        """Permanently delete all trashed notes; returns the count."""
+    def empty_trash(self, exports: bool = False) -> int:
+        """Permanently delete all trashed notes (and, with exports, trashed
+        exports); returns the count."""
         n = 0
-        for p in self.list_trash():
+        for p in self.list_trash(exports):
             try:
                 p.unlink()
                 n += 1
@@ -1620,6 +1640,141 @@ def _typst_font_args(typst: str) -> list:
     if not _is_desktop() and _typst_supports(typst, "--ignore-system-fonts"):
         args.append("--ignore-system-fonts")
     return args
+
+
+# Images in a note, for the typst export: ![alt](target "title"), and
+# Obsidian's ![[file.png]] / ![[file.png|300]].
+_MD_IMAGE = re.compile(r'!\[((?:[^\]\\]|\\.)*)\]\(\s*<?([^)\s>]+)>?((?:\s+"[^"]*")?)\s*\)')
+_WIKI_IMAGE = re.compile(r'!\[\[([^\]|#]+\.(?:png|jpe?g|gif|svg|webp))(?:\|[^\]]*)?\]\]', re.IGNORECASE)
+_IMAGE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/gif": ".gif",
+                "image/svg+xml": ".svg", "image/webp": ".webp"}
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
+_IMAGE_MAX_BYTES = 25 * 1024 * 1024
+
+
+def _fetch_image(url: str, dest_stem: Path) -> Path | None:
+    """Download an image from the web for an export; None if it can't be.
+
+    curl, not urllib: it is on every Mac, Windows 10 and later, and
+    Raspberry Pi OS, and it checks certificates against the system's own,
+    which a frozen Python on a Mac cannot find. Offline it fails at once.
+    """
+    curl = shutil.which("curl")
+    if not curl:
+        return None
+    tmp = dest_stem.with_suffix(".download")
+    try:
+        r = subprocess.run(
+            [curl, "-fsSL", "--max-time", "20", "--max-filesize", str(_IMAGE_MAX_BYTES),
+             "-A", "Folio", "-o", str(tmp), "-w", "%{content_type}", url],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=30, **_no_console())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0 or not tmp.exists():
+        tmp.unlink(missing_ok=True)
+        return None
+    ctype = (r.stdout or "").split(";")[0].strip().lower()
+    ext = _IMAGE_TYPES.get(ctype) or (Path(url.split("?")[0]).suffix.lower()
+                                      if Path(url.split("?")[0]).suffix.lower() in _IMAGE_EXTS else "")
+    if not ext:
+        tmp.unlink(missing_ok=True)
+        return None
+    dest = dest_stem.with_suffix(ext)
+    tmp.replace(dest)
+    return dest
+
+
+def _localise_images(md: str, note_dir: Path, vault_dir: Path, tmp_dir: Path) -> tuple[str, list[str]]:
+    """Copy or download a note's images into the export folder.
+
+    typst reads only files inside the export's folder, and never the web,
+    so an image linked from a website or kept beside the note stops the
+    whole export. Each image is fetched into tmp_dir and the note points
+    at the copy. One that can't be found or downloaded is left out, so
+    the essay still exports; the names left out are returned.
+    """
+    missing: list[str] = []
+    found: dict[str, str] = {}
+    n = 0
+
+    def local(target: str) -> str | None:
+        nonlocal n
+        if target in found:
+            return found[target]
+        n += 1
+        stem = tmp_dir / f"folio-image-{n}"
+        data = re.match(r"data:(image/[\w.+-]+);base64,(.+)$", target, re.IGNORECASE)
+        if data:
+            import base64, binascii
+            ext = _IMAGE_TYPES.get(data.group(1).lower())
+            try:
+                raw = base64.b64decode(data.group(2), validate=False)
+            except (binascii.Error, ValueError):
+                raw = b""
+            got = None
+            if ext and raw:
+                got = stem.with_suffix(ext)
+                got.write_bytes(raw)
+        elif re.match(r"https?://", target, re.IGNORECASE):
+            # A quotation mark pasted onto the end of a link (%22) is never
+            # part of an image's address.
+            url = re.sub(r'(?:%22|%27|["\'])+$', "", target)
+            got = _fetch_image(url, stem)
+        else:
+            from urllib.parse import unquote
+            rel = unquote(target)
+            got = None
+            cands = [note_dir / rel, vault_dir / rel]
+            if "/" not in rel and "\\" not in rel:
+                # Obsidian finds an attachment by its name alone, wherever
+                # in the vault it is kept.
+                cands += [q for q in vault_dir.rglob(rel)
+                          if not any(part.startswith(".") for part in q.relative_to(vault_dir).parts)][:1]
+            for cand in cands:
+                cand = _win_long(cand)
+                if cand.is_file() and cand.suffix.lower() in _IMAGE_EXTS:
+                    got = stem.with_suffix(cand.suffix.lower())
+                    shutil.copyfile(cand, got)
+                    break
+        found[target] = got.name if got else ""
+        return found[target]
+
+    def md_image(m):
+        alt, target, title = m.group(1), m.group(2), m.group(3)
+        name = local(target)
+        if not name:
+            missing.append("an embedded image" if target.startswith("data:")
+                           else target.rsplit("/", 1)[-1][:60])
+            return ""
+        return f"![{alt}]({name}{title})"
+
+    def wiki_image(m):
+        name = local(m.group(1).strip())
+        if not name:
+            missing.append(m.group(1).strip())
+            return ""
+        return f"![]({name})"
+
+    md = _MD_IMAGE.sub(md_image, md)
+    md = _WIKI_IMAGE.sub(wiki_image, md)
+    return md, missing
+
+
+# What pandoc's own typst template defines and its output calls. Folio's
+# templates replace pandoc's, and the note is included as a file of its
+# own, which sees nothing main.typ defines -- so these go at the top of
+# the note's typst. A section break (---) is #horizontalrule from pandoc
+# 3.10 and older and #divider() from 3.11; both draw the same short rule.
+_BODY_PRELUDE = (
+    "#let horizontalrule = align(center, line(length: 50%, stroke: 0.5pt))\n"
+    "#let horizontalRule = horizontalrule\n"
+    "#let divider(..args) = horizontalrule\n"
+)
+
+
+def _add_body_prelude(body_path: Path) -> None:
+    text = body_path.read_text(encoding="utf-8")
+    body_path.write_text(_BODY_PRELUDE + text, encoding="utf-8")
 
 
 def _typst_error_summary(err: str, tmp_dir: str = "") -> str:
@@ -3208,8 +3363,15 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
         except ValueError:
             return str(p)
 
+    images_missing: list = []
+
     def _exported(path):
-        notify(f"Exported: {_fmt_dest(path)}")
+        left_out = ""
+        if images_missing:
+            k = len(images_missing)
+            left_out = (f" — {k} image{'s' if k > 1 else ''} left out "
+                        f"(couldn't be found or downloaded: {', '.join(images_missing[:3])})")
+        notify(f"Exported: {_fmt_dest(path)}{left_out}")
         return path
 
     def _describe_returncode(code):
@@ -3320,10 +3482,15 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
             # export to pandoc's strict YAML parser, which rejects the
             # unquoted colons that academic titles are full of.
             body_md = Path(tmp_dir) / "body.md"
+            body_text = _strip_frontmatter(content)
+            if "![" in body_text:
+                notify("Exporting… gathering images", duration=_PROGRESS_SHOWN)
+                body_text, images_missing = await loop.run_in_executor(
+                    None, _localise_images, body_text, entry.path.parent,
+                    storage.vault_dir, Path(tmp_dir))
             await loop.run_in_executor(
                 None, lambda: body_md.write_text(
-                    _wrap_bibliography(_strip_frontmatter(content)),
-                    encoding="utf-8"))
+                    _wrap_bibliography(body_text), encoding="utf-8"))
 
             body_path = Path(tmp_dir) / "body.typ"
             # Announced before the preparation, not after it. Reading
@@ -3395,6 +3562,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
                     tail = "pandoc was killed (out of memory?)"
                 notify(f"Export failed (pandoc): {tail}{suffix}")
                 return None
+            await loop.run_in_executor(None, _add_body_prelude, body_path)
 
             # Assemble a self-contained Typst project in the temp dir so
             # typst's default root confinement is satisfied without

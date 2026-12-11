@@ -2132,6 +2132,26 @@ def test_core_has_no_terminal_ui():
     print("  Core free of terminal UI OK")
 
 
+def test_body_prelude():
+    # Section breaks: pandoc 3.10 and older write #horizontalrule, 3.11
+    # #divider(); Folio's templates define neither, and the note is its
+    # own file -- so the note's typst starts with both.
+    with tempfile.TemporaryDirectory() as td:
+        body = Path(td) / "body.typ"
+        body.write_text("Para.\n\n#horizontalrule\n\n#divider()\n", encoding="utf-8")
+        folio_core._add_body_prelude(body)
+        text = body.read_text(encoding="utf-8")
+        assert text.startswith(folio_core._BODY_PRELUDE) and text.endswith("#divider()\n")
+        typst = detect_typst()
+        if typst:
+            (Path(td) / "main.typ").write_text('#include "body.typ"\n', encoding="utf-8")
+            import subprocess
+            r = subprocess.run([typst, "compile", "--root", td, str(Path(td) / "main.typ"),
+                                str(Path(td) / "out.pdf")], capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+    print("  body prelude OK")
+
+
 def test_typst_error_summary():
     # typst ends with the line that included the note; the message must
     # show the error itself, with the export's temporary folder removed.
@@ -2145,6 +2165,66 @@ def test_typst_error_summary():
     assert folio_core._typst_error_summary("", tmp) == "typst ran but produced no PDF"
     assert folio_core._typst_error_summary("odd output", tmp) == "odd output"
     print("  typst error summary OK")
+
+
+def test_localise_images():
+    # typst reads only the export folder: a note's images are copied (or
+    # downloaded, or decoded) into it, and one that can't be is left out
+    # rather than stopping the export.
+    import base64
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+    with tempfile.TemporaryDirectory() as td:
+        v = Path(td) / "vault"
+        (v / "notes" / "img").mkdir(parents=True); (v / "attachments").mkdir(); (v / ".trash").mkdir()
+        (v / "notes" / "img" / "beside.png").write_bytes(png)
+        (v / "attachments" / "pasted image.png").write_bytes(png)
+        (v / ".trash" / "binned.png").write_bytes(png)
+        out = Path(td) / "out"; out.mkdir()
+        data = "data:image/png;base64," + base64.b64encode(png).decode()
+        md = ("![one](img/beside.png \"A title\") ![[pasted image.png|200]] ![[binned.png]] "
+              f"![two](<attachments/pasted%20image.png>) ![three]({data}) ![four](img/nothing.png)")
+        new, missing = folio_core._localise_images(md, v / "notes", v, out)
+        assert '![one](folio-image-1.png "A title")' in new
+        assert "![two](folio-image-" in new and "![three](folio-image-" in new and "![](folio-image-" in new
+        assert "binned" not in new and "nothing" not in new and "data:" not in new
+        assert missing == ["nothing.png", "binned.png"], missing
+        assert all(p.read_bytes() == png for p in out.iterdir()) and len(list(out.iterdir())) == 4
+        # Offline or a dead link: left out, quickly, never an exception.
+        new, missing = folio_core._localise_images("x ![w](https://example.invalid/a.png%22) y", v, v, out)
+        assert new == "x  y" and missing == ["a.png%22"]
+    print("  localise images OK")
+
+
+def test_trash_exports():
+    # The desktop trashes exports into the same .trash as notes; restoring
+    # puts one back in its exports folder. The deck's trash lists notes only.
+    import asyncio
+    import folio_service as fs
+    with _as_home() as td:
+        svc = fs.Service(Path(td) / "vault")
+        st = svc.storage
+        st.create_entry("essay")
+        st.pdf_dir.mkdir(parents=True, exist_ok=True)
+        pdf = st.pdf_dir / "essay.pdf"
+        pdf.write_bytes(b"%PDF-1.7 x")
+        asyncio.run(svc.notes_trash(str(st.vault_dir / "essay.md")))
+        asyncio.run(svc.exports_trash(str(pdf)))
+        assert not pdf.exists()
+        assert [p.name for p in st.list_trash()] == ["essay.md"]
+        names = sorted(t["name"] for t in asyncio.run(svc.trash_list()))
+        assert names == ["essay", "essay.pdf"], names
+        back = [t for t in asyncio.run(svc.trash_list()) if t["name"] == "essay.pdf"][0]
+        asyncio.run(svc.trash_restore(back["path"]))
+        assert pdf.read_bytes() == b"%PDF-1.7 x"
+        # Only an export can be trashed this way.
+        try:
+            asyncio.run(svc.exports_trash(str(st.vault_dir / ".trash" / "essay.md")))
+            assert False, "trashed a non-export"
+        except fs.ServiceError:
+            pass
+        asyncio.run(svc.exports_trash(str(pdf)))
+        assert asyncio.run(svc.trash_empty()) == {"deleted": 2}
+    print("  trash exports OK")
 
 
 def test_export_note():

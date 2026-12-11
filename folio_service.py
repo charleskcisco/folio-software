@@ -222,8 +222,11 @@ class Service:
     # ── trash ──
 
     async def trash_list(self):
-        return [{"path": str(p), "name": p.stem, "modified": p.stat().st_mtime}
-                for p in await asyncio.to_thread(self.storage.list_trash)]
+        # Notes by name, as everywhere; a trashed export with its extension,
+        # so "essay.pdf" is not mistaken for the note "essay".
+        return [{"path": str(p), "name": p.stem if p.suffix == ".md" else p.name,
+                 "modified": p.stat().st_mtime}
+                for p in await asyncio.to_thread(self.storage.list_trash, True)]
 
     async def trash_restore(self, path):
         p = Path(path)
@@ -233,7 +236,7 @@ class Service:
         return {"path": str(core._win_plain(dest))}
 
     async def trash_empty(self):
-        return {"deleted": await asyncio.to_thread(self.storage.empty_trash)}
+        return {"deleted": await asyncio.to_thread(self.storage.empty_trash, True)}
 
     # ── history ──
 
@@ -295,6 +298,14 @@ class Service:
                 data = {"log": str(core._win_plain(log))}
             raise ServiceError(FAILED, message, data)
         return {"path": str(core._win_plain(out)), "message": messages[-1]}
+
+    async def exports_trash(self, path):
+        p = Path(path)
+        exports = await asyncio.to_thread(self.storage.list_export_paths)
+        if not any(core._win_plain(q) == core._win_plain(p) for q in exports):
+            raise ServiceError(REFUSED, f"not an export: {path}")
+        await asyncio.to_thread(self.storage.trash_export, core._win_plain(p))
+        return {}
 
     async def exports_list(self):
         paths = await asyncio.to_thread(self.storage.list_export_paths)

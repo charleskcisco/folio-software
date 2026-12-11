@@ -1395,9 +1395,11 @@ async function runExport(format: "pdf" | "docx") {
   const off = svc.on("export.progress", (p) => { progress.textContent = p.message; });
   try {
     await save();
-    const r = await svc.call<{ path: string }>("export.run", { path: doc.path, text: currentText(), format });
+    const r = await svc.call<{ path: string; message: string }>("export.run",
+      { path: doc.path, text: currentText(), format });
     close();
-    exported(r.path);
+    const leftOut = r.message.match(/ — (\d+ images? left out.*)$/);
+    exported(r.path, leftOut ? leftOut[1][0].toUpperCase() + leftOut[1].slice(1) + "." : "");
   } catch (e) {
     close();
     const log = e instanceof ServiceError ? (e.data as { log?: string } | undefined)?.log : undefined;
@@ -1420,11 +1422,12 @@ function exportFailed(message: string, log: string) {
   openLog.focus();
 }
 
-function exported(path: string) {
+function exported(path: string, note = "") {
   const name = path.split(/[\\/]/).pop()!;
   const open = el("button", { class: "btn", text: "Open", onClick: () => { close(); svc.call("files.open", { path }); } });
   const close = overlay(el("div", { class: "dialog", role: "dialog", "aria-label": "Exported" },
     el("h2", { class: "with-icon" }, icon("check", 20), `Exported ${name}`),
+    ...(note ? [el("p", { class: "muted", text: note })] : []),
     el("div", { class: "row-btns end" },
       el("button", { class: "btn quiet", text: "Not now", onClick: () => close() }),
       el("button", { class: "btn quiet", text: `Show in ${isMac ? "Finder" : "File Explorer"}`,
@@ -1448,7 +1451,15 @@ async function showExports() {
       el("span", { class: "muted", text: shortDate(f.modified) }),
       el("button", { class: "btn quiet small", text: "Open", onClick: () => svc.call("files.open", { path: f.path }) }),
       el("button", { class: "btn quiet small", text: `Show in ${isMac ? "Finder" : "File Explorer"}`,
-        onClick: () => svc.call("files.reveal", { path: f.path }) })));
+        onClick: () => svc.call("files.reveal", { path: f.path }) }),
+      el("button", { class: "icon-btn plain", "aria-label": `Move ${f.name} to the trash`,
+        title: "Move to Trash", onClick: async () => {
+          try {
+            await svc.call("exports.trash", { path: f.path });
+            toast(`Moved “${f.name}” to the trash.`);
+            showExports();
+          } catch (e) { fail(e); }
+        } }, icon("trash", 15))));
   }
 }
 
