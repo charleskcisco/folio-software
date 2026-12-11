@@ -11,7 +11,10 @@ import {
   drawSelection, highlightActiveLine,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import {
+  HighlightStyle, syntaxHighlighting, codeFolding, foldable, foldEffect, unfoldEffect,
+  foldedRanges, foldKeymap,
+} from "@codemirror/language";
 import { markdown } from "@codemirror/lang-markdown";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
@@ -143,6 +146,104 @@ const listPlugin = ViewPlugin.fromClass(class {
   provide: (p) => EditorView.atomicRanges.of((view) => view.plugin(p)?.decorations ?? Decoration.none),
 });
 
+// ── Collapsible headings ────────────────────────────────────────────────
+//
+// A chevron beside each heading folds its section -- everything up to the
+// next heading of the same or a higher level -- as in Obsidian. The chevron
+// shows on hover, and stays while the section is folded. The text is only
+// hidden, never changed: a folded note saves exactly as an unfolded one.
+
+const HEADING = /^#{1,6}[ \t]/;
+const CHEVRON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>';
+
+function sectionAt(state: EditorState, lineFrom: number) {
+  const line = state.doc.lineAt(lineFrom);
+  return HEADING.test(line.text) ? foldable(state, line.from, line.to) : null;
+}
+
+function foldedAt(state: EditorState, from: number): { from: number; to: number } | null {
+  let hit: { from: number; to: number } | null = null;
+  foldedRanges(state).between(from, from, (a, b) => { if (a === from) hit = { from: a, to: b }; });
+  return hit;
+}
+
+function toggleSection(view: EditorView, lineFrom: number) {
+  const range = sectionAt(view.state, lineFrom);
+  if (!range) return;
+  const folded = foldedAt(view.state, range.from);
+  view.dispatch({ effects: folded ? unfoldEffect.of(folded) : foldEffect.of(range) });
+}
+
+class FoldToggle extends WidgetType {
+  constructor(readonly folded: boolean) { super(); }
+  eq(other: FoldToggle) { return other.folded === this.folded; }
+  toDOM(view: EditorView) {
+    const b = document.createElement("span");
+    b.className = "cm-fold-toggle" + (this.folded ? " is-folded" : "");
+    b.setAttribute("role", "button");
+    b.setAttribute("aria-label", this.folded ? "Expand section" : "Collapse section");
+    b.innerHTML = CHEVRON;
+    b.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      toggleSection(view, view.state.doc.lineAt(view.posAtDOM(b)).from);
+    });
+    return b;
+  }
+  ignoreEvent() { return true; }
+}
+
+const headingFoldPlugin = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(view: EditorView) { this.decorations = this.build(view); }
+  update(u: ViewUpdate) {
+    if (u.docChanged || u.viewportChanged || foldedRanges(u.startState) !== foldedRanges(u.state))
+      this.decorations = this.build(u.view);
+  }
+  build(view: EditorView): DecorationSet {
+    const b = new RangeSetBuilder<Decoration>();
+    for (const { from, to } of view.visibleRanges) {
+      for (let pos = from; pos <= to;) {
+        const line = view.state.doc.lineAt(pos);
+        pos = line.to + 1;
+        const range = HEADING.test(line.text) ? foldable(view.state, line.from, line.to) : null;
+        if (!range) continue;
+        b.add(line.from, line.from, Decoration.line({ class: "cm-heading-line" }));
+        b.add(line.from, line.from, Decoration.widget({
+          widget: new FoldToggle(!!foldedAt(view.state, range.from)), side: -1,
+        }));
+      }
+    }
+    return b.finish();
+  }
+}, { decorations: (v) => v.decorations });
+
+const folding = codeFolding({
+  placeholderDOM(_view, onclick) {
+    const s = document.createElement("span");
+    s.className = "cm-fold-placeholder";
+    s.textContent = "…";
+    s.title = "Folded section: click to expand";
+    s.addEventListener("click", onclick);
+    return s;
+  },
+});
+
+/** Fold or unfold every heading's section. */
+function foldEveryHeading(view: EditorView, fold: boolean) {
+  const effects = [];
+  const { doc } = view.state;
+  for (let n = 1; n <= doc.lines; n++) {
+    const line = doc.line(n);
+    if (!HEADING.test(line.text)) continue;
+    const range = foldable(view.state, line.from, line.to);
+    if (!range) continue;
+    const folded = foldedAt(view.state, range.from);
+    if (fold && !folded) effects.push(foldEffect.of(range));
+    if (!fold && folded) effects.push(unfoldEffect.of(folded));
+  }
+  if (effects.length) view.dispatch({ effects });
+}
+
 // ── Enter: Folio's list continuation ────────────────────────────────────
 
 function continueList(view: EditorView): boolean {
@@ -180,6 +281,14 @@ export type Editor = {
   focus(): void;
   goToLine(line: number): void;
   setMisspelled(words: string[]): void;
+  /** Fold (true) or unfold every heading's section. */
+  foldHeadings(fold: boolean): void;
+  /** The whole editor state -- text, selection, undo history, folds --
+   *  for a tab that is put aside, and putting one back. */
+  saveState(): EditorState;
+  restoreState(state: EditorState): void;
+  /** A fresh state for text, for a tab not yet shown. */
+  newState(text: string): EditorState;
 };
 
 export function createEditor(parent: HTMLElement, opts: {
@@ -197,11 +306,14 @@ export function createEditor(parent: HTMLElement, opts: {
     misspelledWords,
     spellingPlugin,
     listPlugin,
+    folding,
+    headingFoldPlugin,
     Prec.high(keymap.of([
       { key: "Enter", run: continueList },
       ...opts.keys.map((k) => ({ key: k.key, run: () => { k.run(); return true; }, preventDefault: true })),
     ])),
-    keymap.of([...historyKeymap, ...defaultKeymap, ...searchKeymap.filter((b) => b.key !== "Mod-f")]),
+    keymap.of([...historyKeymap, ...defaultKeymap, ...foldKeymap,
+      ...searchKeymap.filter((b) => b.key !== "Mod-f")]),
     EditorView.contentAttributes.of({
       "aria-label": "Note", spellcheck: "false", autocorrect: "off",
       autocapitalize: "off", writingsuggestions: "false",
@@ -250,6 +362,10 @@ export function createEditor(parent: HTMLElement, opts: {
     setMisspelled(words) {
       view.dispatch({ effects: setMisspelled.of(words) });
     },
+    foldHeadings: (fold) => foldEveryHeading(view, fold),
+    saveState: () => view.state,
+    restoreState: (state) => view.setState(state),
+    newState: (text) => EditorState.create({ doc: text, extensions: extensions() }),
   };
   return ed;
 }

@@ -671,24 +671,32 @@ async function renderSpelling() {
     const sugg = r.suggestions[word.toLowerCase()] ?? [];
     let next = 0;
     // The word itself: each click goes to its next occurrence.
-    const jump = el("button", { class: "spell-word", title: "Show in the note", onClick: () => {
+    const where = el("span", { class: "spell-where",
+      text: at.length > 1 ? `1 of ${at.length}` : "Show" });
+    const jump = el("button", { class: "spell-word",
+      title: at.length > 1 ? "Show the next place it appears" : "Show in the note", onClick: () => {
       const here = [...editor.getText().matchAll(wordPattern(word))].map((m) => m.index!);
       if (!here.length) return;
-      const pos = here[next % here.length];
+      const i = next % here.length;
       next++;
-      editor.select(pos, pos + word.length);
+      editor.select(here[i], here[i] + word.length);
       editor.focus();
-    } }, word, at.length > 1 ? el("span", { class: "muted small", text: ` ×${at.length}` }) : "");
-    const box = el("div", { class: "spell" }, jump,
-      el("div", { class: "spell-sugg" },
-        ...sugg.slice(0, 5).map((s) => el("button", { class: "chip", text: s, onClick: () => {
-          applyEdit(editor.getText().replace(wordPattern(word), s), editor.selection().to);
-          renderSpelling();
-        } })),
-        el("button", { class: "link", text: "Add to dictionary", onClick: async () => {
+      if (here.length > 1) where.textContent = `${i + 1} of ${here.length}`;
+    } }, el("span", { class: "spell-text", text: word }), where, icon("chevron", 13));
+    const box = el("div", { class: "spell" },
+      el("div", { class: "spell-head" }, jump,
+        el("button", { class: "btn quiet small", text: "Add to dictionary", onClick: async () => {
           await svc.call("spell.add", { word, lang: S.spellLang }).catch(fail);
           renderSpelling();
-        } })));
+        } })),
+      sugg.length
+        ? el("div", { class: "spell-sugg" },
+            el("span", { class: "spell-label", text: "Replace with" }),
+            ...sugg.slice(0, 5).map((s) => el("button", { class: "chip", text: s, onClick: () => {
+              applyEdit(editor.getText().replace(wordPattern(word), s), editor.selection().to);
+              renderSpelling();
+            } })))
+        : el("div", { class: "spell-label", text: "No suggestions" }));
     $panel.append(box);
   }
 }

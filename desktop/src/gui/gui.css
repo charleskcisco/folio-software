@@ -184,9 +184,27 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .editor .cm-content ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent) !important; }
 .editor .cm-activeLine { background: transparent; }
 .editor .cm-selectionMatch { background: var(--sel); }
+/* The marker sits close to its text, right-aligned in its column, as in
+   Obsidian: bullets and "1." alike end just before the item's text. */
 .editor .cm-list-marker {
-  display: inline-block; width: 1.5em; text-indent: 0; color: var(--muted);
-  font-variant-numeric: tabular-nums;
+  display: inline-flex; justify-content: flex-end; white-space: nowrap;
+  width: 1.5em; box-sizing: border-box; padding-right: 0.45em;
+  text-indent: 0; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+/* Headings fold: a chevron in the margin, shown on hover or while folded. */
+.editor .cm-heading-line { position: relative; }
+.editor .cm-fold-toggle {
+  position: absolute; left: -1.5rem; top: 0; bottom: 0; width: 1.1rem;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--muted); cursor: pointer; opacity: 0; transition: opacity 120ms;
+}
+.editor .cm-fold-toggle svg { transform: rotate(90deg); transition: transform 120ms; }
+.editor .cm-fold-toggle.is-folded svg { transform: none; }
+.editor .cm-heading-line:hover .cm-fold-toggle, .editor .cm-fold-toggle.is-folded { opacity: 1; }
+.editor .cm-fold-toggle:hover { color: var(--fg); }
+.editor .cm-fold-placeholder {
+  margin-left: 0.4em; padding: 0 0.45em; border-radius: 5px; font-size: 0.8em;
+  background: var(--field); color: var(--muted); border: 1px solid var(--line); cursor: pointer;
 }
 .editor .cm-list-bullet { color: var(--accent); }
 .editor .cm-misspelled {
@@ -211,12 +229,25 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .serif { font: 15px/1.5 var(--writing-font, var(--display)); white-space: pre-wrap; }
 .row-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .row-btns.end { justify-content: flex-end; }
-.spell { border-bottom: 1px solid var(--line); padding: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.spell { border-bottom: 1px solid var(--line); padding: 10px 0; display: flex; flex-direction: column; gap: 8px; }
+.spell-head { display: flex; align-items: center; gap: 8px; }
+/* The word is a link into the note: drawn as the editor draws it, with
+   where it goes beside it. */
 .spell-word {
-  align-self: flex-start; font-weight: 600; border: 0; background: transparent; padding: 2px 4px;
-  margin-left: -4px; border-radius: 5px; text-align: left;
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; margin-right: auto;
+  border: 0; background: transparent; padding: 3px 6px; margin-left: -6px; border-radius: 6px;
+  cursor: pointer; text-align: left; color: var(--fg);
 }
+.spell-text {
+  font-weight: 600; overflow: hidden; text-overflow: ellipsis;
+  text-decoration: underline wavy var(--danger); text-decoration-thickness: 1px;
+  text-underline-offset: 4px; text-decoration-skip-ink: none;
+}
+.spell-where { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.spell-word svg { color: var(--muted); flex: none; }
 .spell-word:hover { background: var(--sel); }
+.spell-word:hover .spell-where, .spell-word:hover svg { color: var(--accent); }
+.spell-label { font-size: 12px; color: var(--muted); margin-right: 2px; }
 /* Settings */
 /* .dialog.settings: beats .dialog's overflow: hidden, so a short window scrolls. */
 .dialog.settings { max-height: 84vh; overflow-y: auto; gap: 10px; }
@@ -273,7 +304,10 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
   padding: 5px 8px; font: inherit;
 }
 .spell-sugg { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.chip { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 2px 10px; font-size: 13px; }
+.chip { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; height: 26px; padding: 0 11px; font-size: 13px; }
+.chip:hover { border-color: var(--accent); }
+/* Add to dictionary: the same pill as the suggestions beneath it. */
+.spell-head .btn { border-radius: 999px; height: 26px; flex: none; }
 
 /* Exports */
 .exports { flex: 1; overflow: auto; padding: 26px 24px; }
