@@ -30,9 +30,10 @@
 /* The deck's phosphor schemes (folio.py's green and amber). */
 :root[data-theme="green"] {
   --bg: #070c07; --side: #050905; --panel: #0d140d; --line: #1d3a1d;
-  --fg: #16c60c; --muted: #0e8a0e; --accent: #2fe02f; --accent-fg: #070c07;
+  /* The accent is a pale phosphor, well clear of the body text's green. */
+  --fg: #16c60c; --muted: #0e8a0e; --accent: #b6ffa8; --accent-fg: #070c07;
   --sel: rgba(47, 224, 47, 0.16); --field: #0a110a; --danger: #ff6b5c;
-  --heading: #2fe02f; --link: #2fe02f;
+  --heading: #b6ffa8; --link: #b6ffa8;
   color-scheme: dark;
 }
 :root[data-theme="amber"] {
@@ -222,7 +223,12 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .editor .cm-heading-line:hover .cm-fold-toggle, .editor .cm-fold-toggle.is-folded { opacity: 1; }
 .editor .cm-fold-toggle:hover { color: var(--fg); }
 .editor .cm-fold-placeholder { display: inline; }
-.editor .cm-list-bullet { color: var(--accent); }
+/* Bullets in the same quiet grey as list numbers. */
+.editor .cm-list-bullet { color: var(--muted); }
+/* Footnotes in the heading color, over the link color Markdown gives
+   ^[ … ]; their brackets stay quiet. */
+.editor .cm-footnote, .editor .cm-footnote * { color: var(--heading) !important; }
+.editor .cm-footnote-delim, .editor .cm-footnote-delim * { color: var(--muted) !important; }
 .editor .cm-misspelled {
   text-decoration: underline wavy var(--danger); text-decoration-thickness: 1px;
   text-underline-offset: 4px; text-decoration-skip-ink: none;

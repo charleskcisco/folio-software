@@ -38,6 +38,61 @@ const markdownStyle = HighlightStyle.define([
   { tag: t.list, color: "var(--fg)" },
 ]);
 
+// ── Footnotes ────────────────────────────────────────────────────────────
+// ^[an inline note], [^label] and a [^label]: definition, in the heading
+// color. Markdown's parser reads ^[ … ] as a link, so without this an
+// inline note came out in link blue.
+
+const footnoteMark = Decoration.mark({ class: "cm-footnote" });
+const footnoteDelim = Decoration.mark({ class: "cm-footnote-delim" });
+
+function footnoteRanges(text: string, offset: number, out: { from: number; to: number; delim: boolean }[]) {
+  const add = (a: number, b: number, delim: boolean) => out.push({ from: offset + a, to: offset + b, delim });
+  for (let i = 0; i < text.length - 1; i++) {
+    if (text[i] === "\\") { i++; continue; }
+    if (text[i] === "^" && text[i + 1] === "[") {
+      // An inline note: to its matching bracket, nested brackets and all.
+      let depth = 0, j = i + 1;
+      for (; j < text.length; j++) {
+        if (text[j] === "\\") { j++; continue; }
+        if (text[j] === "[") depth++;
+        else if (text[j] === "]" && --depth === 0) break;
+      }
+      if (j >= text.length) continue;
+      add(i, i + 2, true);
+      if (j > i + 2) add(i + 2, j, false);
+      add(j, j + 1, true);
+      i = j;
+    } else if (text[i] === "[" && text[i + 1] === "^") {
+      const m = /^\[\^[^\]\s]+\]:?/.exec(text.slice(i));
+      if (m) { add(i, i + m[0].length, false); i += m[0].length - 1; }
+    }
+  }
+}
+
+const footnotePlugin = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(view: EditorView) { this.decorations = this.build(view); }
+  update(u: ViewUpdate) { if (u.docChanged || u.viewportChanged) this.decorations = this.build(u.view); }
+  build(view: EditorView): DecorationSet {
+    const ranges: { from: number; to: number; delim: boolean }[] = [];
+    for (const { from, to } of view.visibleRanges) {
+      // Whole lines, so a note is never cut at the viewport's edge.
+      const a = view.state.doc.lineAt(from).from, b = view.state.doc.lineAt(to).to;
+      footnoteRanges(view.state.doc.sliceString(a, b), a, ranges);
+    }
+    ranges.sort((x, y) => x.from - y.from);
+    const b = new RangeSetBuilder<Decoration>();
+    let last = -1;
+    for (const r of ranges) {
+      if (r.from < last) continue;
+      b.add(r.from, r.to, r.delim ? footnoteDelim : footnoteMark);
+      last = r.to;
+    }
+    return b.finish();
+  }
+}, { decorations: (v) => v.decorations });
+
 // ── Spelling underlines ─────────────────────────────────────────────────
 
 const setMisspelled = StateEffect.define<string[]>();
@@ -312,6 +367,7 @@ export function createEditor(parent: HTMLElement, opts: {
     syntaxHighlighting(markdownStyle),
     misspelledWords,
     spellingPlugin,
+    footnotePlugin,
     listPlugin,
     folding,
     headingFoldPlugin,
