@@ -162,6 +162,10 @@ function listLevel(indent: string): number {
   return tabs + Math.ceil(spaces / 4);
 }
 
+const QUOTE_LINE = /^(?: {0,3}> ?)+/;
+const QUOTE_W = 1.25;
+const hideMark = Decoration.replace({});
+
 const listPlugin = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
   constructor(view: EditorView) { this.decorations = this.build(view); }
@@ -179,6 +183,22 @@ const listPlugin = ViewPlugin.fromClass(class {
         if (line.number === 1 && line.text === "---") inFrontmatter = true;
         else if (inFrontmatter && line.text === "---") { inFrontmatter = false; continue; }
         if (inFrontmatter) continue;
+        // A block quote is indented a step per level, with a rule down
+        // its left edge, as in Obsidian; its > marks are hidden until the
+        // cursor is on them.
+        const q = QUOTE_LINE.exec(line.text);
+        if (q) {
+          const depth = (q[0].match(/>/g) ?? []).length;
+          const bars = Array.from({ length: depth }, (_, i) =>
+            `linear-gradient(var(--line), var(--line)) ${i * QUOTE_W}em 0 / 2px 100% no-repeat`);
+          b.add(line.from, line.from, Decoration.line({
+            class: "cm-quote-line",
+            attributes: { style: `padding-left: ${depth * QUOTE_W}em; background: ${bars.join(", ")}` },
+          }));
+          const end = line.from + q[0].length;
+          if (!heads.some((h) => h >= line.from && h <= end)) b.add(line.from, end, hideMark);
+          continue;
+        }
         const m = LIST_LINE.exec(line.text);
         if (!m) continue;
         const [whole, indent, marker] = m;
