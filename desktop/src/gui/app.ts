@@ -279,11 +279,12 @@ async function refreshList() {
   renderList();
 }
 
-// Folders shown open in the sidebar, kept across launches.
-const openFolders = new Set<string>(JSON.parse(localStorage.getItem("folio.folders.open") ?? "[]"));
+// Folders start open; the ones collapsed in the sidebar are kept across
+// launches.
+const closedFolders = new Set<string>(JSON.parse(localStorage.getItem("folio.folders.closed") ?? "[]"));
 function setFolderOpen(folder: string, open: boolean) {
-  if (open) openFolders.add(folder); else openFolders.delete(folder);
-  localStorage.setItem("folio.folders.open", JSON.stringify([...openFolders]));
+  if (open) closedFolders.delete(folder); else closedFolders.add(folder);
+  localStorage.setItem("folio.folders.closed", JSON.stringify([...closedFolders]));
 }
 /** Open every folder above a note, so the note in front is in sight. */
 function revealInFolders(name: string) {
@@ -341,7 +342,7 @@ function renderList() {
       for (const f of names) {
         const full = path ? `${path}/${f}` : f;
         const sub = node.folders.get(f)!;
-        const open = openFolders.has(full);
+        const open = !closedFolders.has(full);
         $list.append(el("button", {
           class: "row folder" + (open ? " open" : ""), "aria-expanded": String(open), title: full,
           style: `padding-left: ${9 + depth * 14}px`,
