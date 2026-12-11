@@ -9,7 +9,17 @@ produces Chicago notes rather than pandoc's built-in author-date default.
 | `chicago`, `turabian` | `chicago-notes-bibliography.csl` |
 | `mla` | `modern-language-association.csl` |
 
-Both files are unmodified copies from the Citation Style Language project
+The others can be chosen by name (`csl: apa.csl`), and the desktop's
+Document details lists them all:
+
+| File | Style |
+|---|---|
+| `chicago-shortened-notes-bibliography.csl` | Chicago 18th, shortened notes and bibliography |
+| `chicago-author-date.csl` | Chicago 18th, author-date |
+| `apa.csl` | APA 7th |
+| `society-of-biblical-literature-fullnote-bibliography.csl` | SBL Handbook of Style 2nd edition, notes |
+
+All of these files are unmodified copies from the Citation Style Language project
 (<https://github.com/citation-style-language/styles>) and are licensed
 under Creative Commons Attribution-ShareAlike 3.0
 (<http://creativecommons.org/licenses/by-sa/3.0/>), as recorded in each

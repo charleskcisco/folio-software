@@ -321,6 +321,11 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .context-menu button { text-align: left; border: 0; background: transparent; padding: 5px 10px; border-radius: 5px; }
 .context-menu button:hover { background: var(--sel); }
 .context-sep { height: 1px; background: var(--line); margin: 4px 2px; }
+.field.wide { grid-column: 1 / -1; }
+.field select {
+  height: 32px; border-radius: 6px; border: 1px solid var(--line); background: var(--field);
+  padding: 0 8px; font: inherit; font-size: 14px; color: var(--fg);
+}
 .setting select {
   background: var(--field); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
   padding: 5px 8px; font: inherit;

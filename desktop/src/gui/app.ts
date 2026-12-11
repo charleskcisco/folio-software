@@ -617,13 +617,79 @@ async function editCommand(method: string) {
 
 let detailsFields: Fields = {};
 let detailsExtra: string[] = [];
+let detailsCite: { csl: string | null; bibliography: string | null } = { csl: null, bibliography: null };
+let citeStyles: { styles: { file: string; label: string }[]; defaults: Record<string, string>; bib: string | null } | null = null;
 
 async function renderDetails() {
   if (!doc) return;
-  const r = await svc.call<{ fields: Fields; extra: string[] }>("frontmatter.get", { text: currentText() });
+  const r = await svc.call<{ fields: Fields; extra: string[]; citation: typeof detailsCite }>(
+    "frontmatter.get", { text: currentText() });
   detailsFields = r.fields;
   detailsExtra = r.extra;
+  detailsCite = r.citation;
+  if (S.citations) {
+    citeStyles = await svc.call<NonNullable<typeof citeStyles>>("citations.styles").catch(() => null);
+  }
   drawDetails();
+}
+
+const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
+
+/** Set or remove (null) a citation key in the frontmatter. */
+async function setCiteField(key: "csl" | "bibliography", value: string | null) {
+  if (!doc) return;
+  const r = await svc.call<{ text: string }>("frontmatter.set", { text: currentText(), fields: { [key]: value } });
+  doc.fm = split(r.text).fm;
+  onEdit();
+  await renderDetails();
+}
+
+/** A select whose last option opens a file dialog. */
+function citeSelect(label: string, options: [string, string][], current: string,
+                    choose: () => Promise<string | null>, set: (v: string) => void): HTMLElement {
+  const sel = el("select", { "aria-label": label }) as HTMLSelectElement;
+  for (const [value, text] of options) sel.append(el("option", { value, text }));
+  sel.value = current;
+  sel.addEventListener("change", async () => {
+    if (sel.value !== "__choose") { set(sel.value); return; }
+    const path = await choose();
+    if (path) set(path); else sel.value = current;
+  });
+  return el("label", { class: "field wide" }, label, sel);
+}
+
+function citationFields(): HTMLElement[] {
+  if (!citeStyles) return [];
+  const { styles, defaults, bib } = citeStyles;
+  const byFile = new Map(styles.map((s) => [s.file, s.label]));
+  const csl = detailsCite.csl ?? "";
+  const styleDefault = defaults[detailsFields.style || ""];
+  const cslOptions: [string, string][] = [
+    ["", `Default (${styleDefault ? byFile.get(styleDefault) ?? styleDefault : "Chicago author-date"})`],
+    ...styles.map((s) => [s.file, s.label] as [string, string]),
+  ];
+  if (csl && !byFile.has(baseName(csl))) cslOptions.push([csl, baseName(csl)]);
+  cslOptions.push(["__choose", "Other .csl file…"]);
+  const cslValue = csl && byFile.has(baseName(csl)) ? baseName(csl) : csl;
+
+  const b = detailsCite.bibliography;
+  const fromSettings = b !== null && (b === "" || b.toLowerCase() === "true");
+  const bibOptions: [string, string][] = [
+    ["__none", "None: citekeys stay as typed"],
+    ["true", bib ? `From Settings: ${baseName(bib)}` : "From Settings (none chosen yet)"],
+  ];
+  if (b !== null && !fromSettings) bibOptions.push([b, baseName(b)]);
+  bibOptions.push(["__choose", "Another .bib file…"]);
+  const bibValue = b === null ? "__none" : fromSettings ? "true" : b;
+
+  return [
+    citeSelect("Citation style", cslOptions, cslValue,
+      () => choosePath("csl", "Choose a citation style", ""),
+      (v) => setCiteField("csl", v || null)),
+    citeSelect("Bibliography", bibOptions, bibValue,
+      () => choosePath("bib", "Choose a bibliography", b && !fromSettings ? b : bib ?? ""),
+      (v) => setCiteField("bibliography", v === "__none" ? null : v)),
+  ];
 }
 
 function summary(): string {
@@ -681,9 +747,12 @@ function drawDetails() {
   };
   grid.append(segField("Style", "style", [["chicago", "Chicago"], ["mla", "MLA"], ["", "None"]]),
               segField("Spacing", "spacing", [["single", "Single"], ["double", "Double"]]));
-  if (detailsExtra.length) {
+  // With citations on, the form handles csl: and bibliography: too.
+  const extra = S.citations ? detailsExtra.filter((k) => k !== "csl" && k !== "bibliography") : detailsExtra;
+  if (S.citations) grid.append(...citationFields());
+  if (extra.length) {
     grid.append(el("div", { class: "extra" }, icon("list", 14),
-      el("span", { text: `${detailsExtra.length} more field${detailsExtra.length === 1 ? "" : "s"} in this note’s frontmatter: ${detailsExtra.join(", ")}` }),
+      el("span", { text: `${extra.length} more field${extra.length === 1 ? "" : "s"} in this note’s frontmatter: ${extra.join(", ")}` }),
       el("button", { class: "link", text: "Show in YAML", onClick: () => { S.detailsMode = "yaml"; drawDetails(); } })));
   }
   $details.append(grid);
@@ -1362,7 +1431,14 @@ async function insertCitation() {
     if (text === "note") note(b.note);
     else if (text === "short") note(b.short);
     else if (text === "bib") editor.insert(b.bib);
-    else editor.insert(`@${b.key}`);
+    else {
+      editor.insert(`@${b.key}`);
+      // A bare citekey needs bibliography: for an export to resolve it;
+      // a note without one gets the .bib chosen in Settings.
+      svc.call<{ citation: { bibliography: string | null } }>("frontmatter.get", { text: currentText() })
+        .then((fm) => { if (fm.citation.bibliography === null) return setCiteField("bibliography", "true"); })
+        .catch(() => {});
+    }
     svc.call("bib.used", { key: b.key }).catch(() => {});
   };
   const k = (keys: string, what: string) => el("span", { class: "pick-hint" }, el("b", { text: keys }), ` ${what}`);
@@ -1564,6 +1640,7 @@ function startAutosave() {
 async function setSetting(key: string, value: unknown) {
   await svc.call("config.set", { key, value }).catch(fail);
   if (key === "keybindings" || key === "citations") syncMenu();
+  if (key === "citations" || key === "bib_file") renderDetails();
 }
 
 /** A row of mutually exclusive buttons, like the Document details form's. */
@@ -1589,12 +1666,13 @@ function settingRow(label: string, control: HTMLElement, note = ""): HTMLElement
 
 /** Ask for a folder or a .bib file: the platform's own dialog in the app,
  *  a typed path when running in a browser for development. */
-async function choosePath(kind: "folder" | "bib", title: string, start: string): Promise<string | null> {
+async function choosePath(kind: "folder" | "bib" | "csl", title: string, start: string): Promise<string | null> {
   if ("__TAURI_INTERNALS__" in window) {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const r = await open(kind === "folder"
       ? { directory: true, title, defaultPath: start || undefined }
-      : { title, defaultPath: start || undefined, filters: [{ name: "BibTeX", extensions: ["bib"] }] });
+      : { title, defaultPath: start || undefined, filters: kind === "bib"
+          ? [{ name: "BibTeX", extensions: ["bib"] }] : [{ name: "Citation style", extensions: ["csl"] }] });
     return typeof r === "string" ? r : null;
   }
   return prompt(title, "Path", start, "Choose");

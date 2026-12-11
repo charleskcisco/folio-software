@@ -404,7 +404,19 @@ class Service:
 
     async def frontmatter_get(self, text):
         fields, extra = core.frontmatter_fields(text)
-        return {"fields": fields, "extra": extra}
+        yaml = core.parse_yaml_frontmatter(text)
+        # The citation keys, for the form to show when citations are on;
+        # None when the note does not have the key at all.
+        cite = {k: (str(yaml[k]) if k in yaml else None) for k in ("csl", "bibliography")}
+        return {"fields": fields, "extra": extra, "citation": cite}
+
+    async def citations_styles(self):
+        """The bundled citation styles, each style:'s default, and the
+        .bib chosen in Settings (or found in the notes directory)."""
+        bib = await asyncio.to_thread(core._find_bib_file, self.storage.vault_dir)
+        return {"styles": [{"file": f, "label": label} for f, label in core.bundled_csls()],
+                "defaults": dict(core._DEFAULT_CSLS),
+                "bib": str(bib) if bib else None}
 
     async def frontmatter_set(self, text, fields):
         return {"text": core.set_frontmatter_fields(text, fields)}

@@ -1940,6 +1940,24 @@ _DEFAULT_CSLS = {
 }
 
 
+# The styles Folio bundles, as the desktop's Document details offers them.
+# A note names one by file name (csl: apa.csl), which every device finds
+# in its own csl/ folder.
+BUNDLED_CSLS = [
+    ("chicago-notes-bibliography.csl", "Chicago 18th: notes and bibliography"),
+    ("chicago-shortened-notes-bibliography.csl", "Chicago 18th: shortened notes"),
+    ("chicago-author-date.csl", "Chicago 18th: author-date"),
+    ("modern-language-association.csl", "MLA 9th"),
+    ("apa.csl", "APA 7th"),
+    ("society-of-biblical-literature-fullnote-bibliography.csl", "SBL 2nd: notes"),
+]
+
+
+def bundled_csls() -> list:
+    """[(file, label)] for the bundled styles present on this device."""
+    return [(f, label) for f, label in BUNDLED_CSLS if (_CSL_DIR / f).is_file()]
+
+
 def _default_csl_path(yaml: dict) -> Optional[Path]:
     """Bundled CSL for this note's style:, or None."""
     name = _DEFAULT_CSLS.get(str(yaml.get("style", "")).strip().lower())
@@ -2302,7 +2320,7 @@ def _resolve_csl_path(yaml: dict, vault_dir: Path) -> Optional[Path]:
         return _default_csl_path(yaml)
     name = Path(val).name
     for cand in (Path(val).expanduser(), vault_dir / val,
-                 vault_dir / "sources" / name, vault_dir / name):
+                 vault_dir / "sources" / name, vault_dir / name, _CSL_DIR / name):
         try:
             if cand.is_file():
                 return cand
@@ -3905,10 +3923,21 @@ def set_frontmatter_fields(text: str, updates: dict) -> str:
     property order. Lists, comments, quoting and unknown keys elsewhere in
     the block are left exactly as they were, so whatever the deck,
     Obsidian or a citation setup put there survives a form edit. A value
-    cannot span lines: newlines become spaces.
+    cannot span lines: newlines become spaces. A value of None removes
+    the key's line -- for keys whose mere presence means something, as
+    bibliography: does to an export.
     """
-    clean = {k: " ".join(str(v).splitlines()).strip() for k, v in updates.items()}
+    drop = [k for k, v in updates.items() if v is None]
+    clean = {k: " ".join(str(v).splitlines()).strip()
+             for k, v in updates.items() if v is not None}
     m = re.match(r"^---\n(.*?)\n---", text, re.DOTALL)
+    if m and drop:
+        kept = [line for line in m.group(1).split("\n")
+                if not (line.find(":") > 0 and line[:line.find(":")].strip() in drop)]
+        text = text[:m.start(1)] + "\n".join(kept) + text[m.end(1):]
+        m = re.match(r"^---\n(.*?)\n---", text, re.DOTALL)
+    if not clean:
+        return text
     if not m:
         order = [p for p in _FRONTMATTER_PROPS if p in clean] + \
                 [k for k in clean if k not in _FRONTMATTER_PROPS]

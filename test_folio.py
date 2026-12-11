@@ -3152,3 +3152,16 @@ def test_citation_insertion_and_details_cache():
         assert {e.name: t.get(e) for e in entries} == {"one": "Of Other Things", "two": ""}
         assert [e.name for e in t.filter(entries, "other")] == ["one"]
         assert [e.name for e in t.filter(entries, "two")] == ["two"]
+
+
+def test_frontmatter_key_removal_and_bundled_csl():
+    t = "---\ntitle: X\nbibliography: refs.bib\ncsl: apa.csl\n---\nbody\n"
+    assert folio_core.set_frontmatter_fields(t, {"bibliography": None}) == "---\ntitle: X\ncsl: apa.csl\n---\nbody\n"
+    assert folio_core.set_frontmatter_fields(t, {"bibliography": None, "csl": "mla.csl"}) == \
+        "---\ntitle: X\ncsl: mla.csl\n---\nbody\n"
+    assert folio_core.set_frontmatter_fields("body\n", {"bibliography": None}) == "body\n"
+    # Every bundled style is present, and a note finds one by file name
+    # wherever its vault is.
+    assert [f for f, _ in folio_core.bundled_csls()] == [f for f, _ in folio_core.BUNDLED_CSLS]
+    for f, _ in folio_core.BUNDLED_CSLS:
+        assert folio_core._resolve_csl_path({"csl": f}, Path("/nonexistent")) == folio_core._CSL_DIR / f
