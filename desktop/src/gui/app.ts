@@ -1400,8 +1400,24 @@ async function runExport(format: "pdf" | "docx") {
     exported(r.path);
   } catch (e) {
     close();
-    fail(e);
+    const log = e instanceof ServiceError ? (e.data as { log?: string } | undefined)?.log : undefined;
+    if (log) exportFailed(e instanceof Error ? e.message : String(e), log);
+    else fail(e);
   } finally { off(); }
+}
+
+/** A failed export, with the way to its log. */
+function exportFailed(message: string, log: string) {
+  const openLog = el("button", { class: "btn", text: "Open error log",
+    onClick: () => { close(); svc.call("files.open", { path: log }).catch(fail); } });
+  const close = overlay(el("div", { class: "dialog", role: "dialog", "aria-label": "Export failed" },
+    el("h2", { text: "Export failed" }),
+    el("p", { class: "muted", text: message.replace(/^Export failed\s*/, "").replace(/^\((\w+)\):\s*/, "$1: ") }),
+    el("div", { class: "row-btns end" },
+      el("button", { class: "btn quiet", text: "Close", onClick: () => close() }),
+      el("button", { class: "btn quiet", text: `Show in ${isMac ? "Finder" : "File Explorer"}`,
+        onClick: () => { close(); svc.call("files.reveal", { path: log }).catch(fail); } }), openLog)));
+  openLog.focus();
 }
 
 function exported(path: string) {

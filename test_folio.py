@@ -2132,6 +2132,21 @@ def test_core_has_no_terminal_ui():
     print("  Core free of terminal UI OK")
 
 
+def test_typst_error_summary():
+    # typst ends with the line that included the note; the message must
+    # show the error itself, with the export's temporary folder removed.
+    tmp = str(Path(tempfile.gettempdir()) / "tmpabc")
+    err = (f"error: file not found (searched at {tmp}{os.sep}pic.png)\n"
+           "  ┌─ body.typ:3:11\n  │\n3 │ #box(image(\"pic.png\"))\n  │            ^^^^^^^^^\n\n"
+           "  while including `body.typ` at main.typ:1:1\n    include \"body.typ\"\n")
+    assert folio_core._typst_error_summary(err, tmp) == "file not found: pic.png"
+    err = "error: unknown variable: foo\n  ┌─ body.typ:2:2\n\n    include \"body.typ\"\n"
+    assert folio_core._typst_error_summary(err, tmp) == "unknown variable: foo"
+    assert folio_core._typst_error_summary("", tmp) == "typst ran but produced no PDF"
+    assert folio_core._typst_error_summary("odd output", tmp) == "odd output"
+    print("  typst error summary OK")
+
+
 def test_export_note():
     # The export pipeline, run end to end through the core -- possible
     # since it left the terminal UI. Skipped where pandoc or typst is not

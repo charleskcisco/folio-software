@@ -1622,6 +1622,29 @@ def _typst_font_args(typst: str) -> list:
     return args
 
 
+def _typst_error_summary(err: str, tmp_dir: str = "") -> str:
+    """The line of typst's output that says what went wrong.
+
+    typst prints the error first, then where it happened, and for anything
+    inside the note itself it ends with the line that included the note --
+    `include "body.typ"`, which says nothing. So: the first "error:" line,
+    with the export's temporary folder taken out of any path in it.
+    """
+    lines = [ln.strip() for ln in err.splitlines() if ln.strip()]
+    if not lines:
+        return "typst ran but produced no PDF"
+    first = next((ln for ln in lines if ln.lower().startswith("error:")), lines[-1])
+    first = first[len("error:"):].strip() if first.lower().startswith("error:") else first
+    if tmp_dir:
+        for prefix in {tmp_dir, str(Path(tmp_dir).resolve())}:
+            first = first.replace(prefix.rstrip("/\\") + os.sep, "").replace(prefix.rstrip("/\\") + "/", "")
+    # A missing image says which, in the note's own words.
+    m = re.match(r"file not found \(searched at (.+)\)$", first)
+    if m:
+        first = f"file not found: {Path(m.group(1)).name}"
+    return first[:110]
+
+
 def _typst_wrapper(yaml: dict, body_name: str, font: str = "") -> str:
     """Source for the main .typ: configure the template, include the body.
 
@@ -3398,8 +3421,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
                              else _RENDER_TIMEOUT)))
             if result.returncode != 0 or not pdf_path.exists():
                 err = (result.stderr or result.stdout or "").strip()
-                tail = (err.splitlines()[-1][:70] if err
-                        else "typst ran but produced no PDF")
+                tail = _typst_error_summary(err, tmp_dir)
                 log = _log_export_error("typst", typst_args, result)
                 suffix = f" (see {log})" if log else ""
                 notify(f"Export failed (typst): {tail}{suffix}")

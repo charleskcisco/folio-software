@@ -286,7 +286,14 @@ class Service:
         out = await core.export_note(self.storage, e, text, format, engine, notify,
                                      export_font=str(core._load_config().get("export_font") or ""))
         if out is None:
-            raise ServiceError(FAILED, messages[-1] if messages else "Export failed.")
+            message = messages[-1] if messages else "Export failed."
+            # The terminal says where the log is; a window can open it.
+            log = self.storage.vault_dir / ".folio" / "export-error.log"
+            data = None
+            if "(see " in message and log.exists():
+                message = message[:message.rindex(" (see ")]
+                data = {"log": str(core._win_plain(log))}
+            raise ServiceError(FAILED, message, data)
         return {"path": str(core._win_plain(out)), "message": messages[-1]}
 
     async def exports_list(self):
