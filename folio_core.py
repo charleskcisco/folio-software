@@ -1765,10 +1765,18 @@ def _localise_images(md: str, note_dir: Path, vault_dir: Path, tmp_dir: Path) ->
 # own, which sees nothing main.typ defines -- so these go at the top of
 # the note's typst. A section break (---) is #horizontalrule from pandoc
 # 3.10 and older and #divider() from 3.11; both draw the same short rule.
+#
+# Tables are drawn as Obsidian exports them: a thin grey grid with the
+# header row in bold. pandoc's own template sets stroke: none and draws a
+# rule under the header; without that setting typst drew its default
+# black grid with pandoc's rule doubled on top of it.
 _BODY_PRELUDE = (
     "#let horizontalrule = align(center, line(length: 50%, stroke: 0.5pt))\n"
     "#let horizontalRule = horizontalrule\n"
     "#let divider(..args) = horizontalrule\n"
+    "#set table(inset: (x: 7pt, y: 5pt), stroke: 0.5pt + luma(150))\n"
+    "#set table.hline(stroke: 0.5pt + luma(150))\n"
+    "#show table.cell.where(y: 0): set text(weight: \"bold\")\n"
 )
 
 

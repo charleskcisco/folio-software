@@ -105,7 +105,9 @@ static INITIAL_NOTES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex
 /// Build a window from the "main" entry in tauri.conf.json, under `label`.
 ///
 /// Every window gets the WKWebViewConfiguration that declines Apple
-/// Intelligence Writing Tools (see setup), so this runs on the main thread.
+/// Intelligence Writing Tools (see setup), so on macOS this runs on the
+/// main thread; on Windows, never from inside a main-thread command or
+/// event (see window_new).
 fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f64)>) -> Result<(), String> {
     let mut config = app
         .config()
@@ -148,7 +150,15 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
 }
 
 /// Open another window, optionally showing `note` first.
-#[tauri::command]
+///
+/// Async, so it runs off the main thread. Where the window is built
+/// differs by platform:
+/// - macOS: on the main thread, which WKWebViewConfiguration requires.
+/// - Windows: right here, on this worker thread. WebView2 deadlocks when a
+///   webview is built on the main thread from inside a command or an event
+///   (tauri's WebviewWindowBuilder::build notes this): the window appears
+///   but its page never loads, and it can't even be closed.
+#[tauri::command(async)]
 fn window_new(app: tauri::AppHandle, window: tauri::WebviewWindow, note: Option<String>) -> Result<(), String> {
     let label = format!("w{}", NEXT_WINDOW.fetch_add(1, Ordering::SeqCst));
     if let Some(n) = note {
@@ -156,13 +166,20 @@ fn window_new(app: tauri::AppHandle, window: tauri::WebviewWindow, note: Option<
     }
     let from = window.outer_position().ok().zip(window.scale_factor().ok())
         .map(|(p, s)| (p.x as f64 / s, p.y as f64 / s));
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        if let Err(e) = build_window(&handle, &label, from) {
-            eprintln!("[folio] could not open a window: {e}");
-        }
-    })
-    .map_err(|e| e.to_string())
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            if let Err(e) = build_window(&handle, &label, from) {
+                eprintln!("[folio] could not open a window: {e}");
+            }
+        })
+        .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        build_window(&app, &label, from)
+    }
 }
 
 /// The note this window was opened to show, if any (asked once).
@@ -266,6 +283,7 @@ fn gui_menu(h: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>
         &item("bold", "Bold", Some("CmdOrCtrl+B"))?,
         &item("italic", "Italic", Some("CmdOrCtrl+I"))?,
         &item("footnote", "Insert Footnote", None)?,
+        &item("table", "Insert Table", None)?,
         &item("citation", "Insert Citation…", None)?,
         &sep()?,
         &item("spell", "Check Spelling", None)?,

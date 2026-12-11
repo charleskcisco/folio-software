@@ -19,6 +19,7 @@ import { markdown } from "@codemirror/lang-markdown";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { listContinuation } from "./rules";
+import { tables, insertTable, formatInCell, type TableMenuItem } from "./table";
 
 const markdownStyle = HighlightStyle.define([
   // Headings in the terminal's heading colour, as everywhere else.
@@ -289,11 +290,17 @@ export type Editor = {
   restoreState(state: EditorState): void;
   /** A fresh state for text, for a tab not yet shown. */
   newState(text: string): EditorState;
+  /** Insert an empty table at the cursor. */
+  insertTable(): void;
+  /** Bold or italic in a table cell being edited; false if none is. */
+  formatInCell(kind: "bold" | "italic"): boolean;
 };
 
 export function createEditor(parent: HTMLElement, opts: {
   onChange: () => void;
   keys: { key: string; run: () => void }[];
+  /** Show a table's right-click menu. */
+  onTableMenu: (items: TableMenuItem[], e: MouseEvent) => void;
 }): Editor {
   const extensions = () => [
     history(),
@@ -302,6 +309,7 @@ export function createEditor(parent: HTMLElement, opts: {
     highlightSelectionMatches(),
     EditorView.lineWrapping,
     markdown(),
+    tables(opts.onTableMenu),
     syntaxHighlighting(markdownStyle),
     misspelledWords,
     spellingPlugin,
@@ -366,6 +374,8 @@ export function createEditor(parent: HTMLElement, opts: {
     saveState: () => view.state,
     restoreState: (state) => view.setState(state),
     newState: (text) => EditorState.create({ doc: text, extensions: extensions() }),
+    insertTable: () => insertTable(view),
+    formatInCell,
   };
   return ed;
 }

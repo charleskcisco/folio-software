@@ -192,6 +192,7 @@ function buildLayout() {
       { key: "Mod-b", run: () => editCommand("edit.bold").catch(fail) },
       { key: "Mod-i", run: () => editCommand("edit.italic").catch(fail) },
     ],
+    onTableMenu: (items, e) => { popupMenu(items, e); },
   });
   $editorWrap = el("div", { class: "doc" }, el("div", { class: "page" }, $details, editorHost));
   $panel = el("aside", { class: "panel", hidden: true });
@@ -969,6 +970,7 @@ function commands(): Command[] {
     { id: "find", label: "Find and replace", run: openFind },
     { id: "citation", label: "Insert citation", run: insertCitation, when: () => S.citations },
     { id: "footnote", label: "Insert footnote", run: () => editCommand("edit.footnote").catch(fail) },
+    { id: "table", label: "Insert table", run: () => editor.insertTable() },
     { id: "spell", label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); } },
     { id: "history", label: "Version history", run: () => { S.panel = ""; togglePanel("history"); } },
     { id: "outline", label: "Outline", run: openOutline },
@@ -1044,8 +1046,8 @@ function runMenu(id: string) {
     duplicate: needsNote(duplicateNote),
     reveal: needsNote((path) => svc.call("files.reveal", { path })),
     trash: needsNote(trashNote),
-    bold: inEditor(() => editCommand("edit.bold").catch(fail)),
-    italic: inEditor(() => editCommand("edit.italic").catch(fail)),
+    bold: inEditor(() => editor.formatInCell("bold") || editCommand("edit.bold").catch(fail)),
+    italic: inEditor(() => editor.formatInCell("italic") || editCommand("edit.italic").catch(fail)),
     sidebar: () => toggleSidebar(),
     palette: openPalette,
     "fold-all": () => editor.foldHeadings(true),
@@ -1281,7 +1283,7 @@ type MenuAction = { label: string; run: () => void } | "-";
  *  the page when running in a browser for development. */
 async function noteMenu(n: Note, e: MouseEvent) {
   e.preventDefault();
-  const actions: MenuAction[] = [
+  await popupMenu([
     { label: "Open in New Tab", run: () => openNote(n.path, "tab") },
     ...("__TAURI_INTERNALS__" in window ? [{ label: "Open in New Window", run: () => newWindow(n.path) }] : []),
     "-",
@@ -1292,7 +1294,12 @@ async function noteMenu(n: Note, e: MouseEvent) {
     { label: `Show in ${isMac ? "Finder" : "File Explorer"}`, run: () => svc.call("files.reveal", { path: n.path }) },
     "-",
     { label: "Move to Trash", run: () => trashNote(n.path) },
-  ];
+  ], e);
+}
+
+/** A right-click menu: the platform's own in the app; drawn in the page
+ *  when running in a browser for development. */
+async function popupMenu(actions: MenuAction[], e: MouseEvent) {
   if ("__TAURI_INTERNALS__" in window) {
     const { Menu, MenuItem, PredefinedMenuItem } = await import("@tauri-apps/api/menu");
     const items = await Promise.all(actions.map((a) => a === "-"
