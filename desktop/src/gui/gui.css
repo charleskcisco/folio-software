@@ -238,6 +238,9 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
   text-underline-offset: 4px; text-decoration-skip-ink: none;
 }
 .status { display: flex; gap: 18px; padding: 7px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; min-height: 18px; }
+.status .count { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.status .count:hover { color: var(--fg); }
+.status .count.off { opacity: 0.55; }
 
 /* Side panels */
 .panel { flex: 0 0 300px; overflow: auto; border-left: 1px solid var(--line); padding: 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; }

@@ -649,11 +649,23 @@ function scheduleSpelling(delay = 1200) {
   }, delay);
 }
 
-let words = 0;
+let words = 0, paragraphs = 0;
+// What the status bar counts, as ^W cycles it on the deck: words,
+// paragraphs, or nothing. Clicking the count moves to the next.
+type CountMode = "words" | "paragraphs" | "off";
+let countMode: CountMode = (["words", "paragraphs", "off"] as const)
+  .find((m) => m === localStorage.getItem("folio.count")) ?? "words";
+function cycleCount() {
+  countMode = countMode === "words" ? "paragraphs" : countMode === "paragraphs" ? "off" : "words";
+  localStorage.setItem("folio.count", countMode);
+  renderStatus();
+}
 async function updateCounts() {
   if (!doc) return;
   try {
-    words = (await svc.call<{ words: number }>("counts", { text: editor.getText() })).words;
+    const r = await svc.call<{ words: number; paragraphs: number }>("counts", { text: editor.getText() });
+    words = r.words;
+    paragraphs = r.paragraphs;
     renderStatus();
   } catch { /* the count is cosmetic */ }
 }
@@ -855,7 +867,13 @@ function renderStatus() {
   if (!doc) return;
   const state = doc.conflict ? "Changed on disk" : doc.saving ? "Saving…"
     : currentText() === doc.saved ? "Saved" : "Edited";
-  $status.append(el("span", { text: `${words.toLocaleString()} words` }), el("span", { text: state }));
+  const n = countMode === "words" ? words : paragraphs;
+  const unit = countMode === "words" ? "word" : "paragraph";
+  $status.append(
+    el("button", { class: "count" + (countMode === "off" ? " off" : ""),
+      title: "Click to count words, paragraphs, or neither", onClick: cycleCount,
+      text: countMode === "off" ? "Count" : `${n.toLocaleString()} ${unit}${n === 1 ? "" : "s"}` }),
+    el("span", { text: state }));
 }
 
 function renderCrumb() {
