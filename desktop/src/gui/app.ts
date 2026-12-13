@@ -2643,6 +2643,15 @@ export async function start() {
   S.font = typeof cfg.editor_font === "string" ? cfg.editor_font : "";
   applyFont(S.font);
   window.addEventListener("keydown", onCommandKey, true);
+  // Scroll bars brighten while their surface scrolls (see gui.css).
+  const scrollTimers = new WeakMap<Element, number>();
+  document.addEventListener("scroll", (e) => {
+    const t = e.target instanceof Element ? e.target : document.scrollingElement;
+    if (!t) return;
+    t.classList.add("scrolling");
+    clearTimeout(scrollTimers.get(t));
+    scrollTimers.set(t, window.setTimeout(() => t.classList.remove("scrolling"), 900));
+  }, true);
   // In full screen the Mac's window buttons go, and the room kept for them
   // with them. Judged from the window's size, which macOS reports
   // reliably, unlike its full-screen flag.
