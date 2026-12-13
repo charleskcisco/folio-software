@@ -312,6 +312,10 @@ fn gui_menu(h: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>
         &item("fold-all", "Collapse All Headings", None)?,
         &item("unfold-all", "Expand All Headings", None)?,
         &sep()?,
+        &item("zoom-reset", "Actual Size", Some("CmdOrCtrl+0"))?,
+        &item("zoom-in", "Zoom In", Some("CmdOrCtrl+Equal"))?,
+        &item("zoom-out", "Zoom Out", Some("CmdOrCtrl+Minus"))?,
+        &sep()?,
         &P::fullscreen(h, None)?,
     ])?;
     let window = Submenu::with_items(h, "Window", true, &[

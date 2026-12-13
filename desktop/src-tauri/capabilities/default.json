@@ -11,6 +11,7 @@
     "core:window:allow-start-dragging",
     "core:window:allow-destroy",
     "dialog:allow-open",
-    "core:window:allow-close"
+    "core:window:allow-close",
+    "core:webview:allow-set-webview-zoom"
   ]
 }

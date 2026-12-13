@@ -45,6 +45,7 @@ const S = {
   exportFont: "",                         // "" is De Gruyter Serif
   sidebarLabel: "name" as "name" | "title",
   sidebarFolders: true,
+  updateCheck: true,
 };
 
 type Doc = {
@@ -151,7 +152,7 @@ function shortDate(epochSecs: number): string {
 
 let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: HTMLElement,
   $panes: HTMLElement, $divider: HTMLElement, $tabSlot: HTMLElement,
-  $toolbar: HTMLElement, $toolbarEnd: HTMLElement, $showSidebar: HTMLElement,
+  $toolbar: HTMLElement, $toolbarEnd: HTMLElement, $showSidebar: HTMLElement, $settingsBtn: HTMLElement,
   $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement, $exportsView: HTMLElement,
   $findBar: HTMLElement;
 
@@ -184,7 +185,8 @@ function buildLayout() {
     el("div", { class: "foot" },
       el("button", { class: "foot-btn", onClick: showExports }, icon("file"), "Exports"),
       el("button", { class: "foot-btn", onClick: showTrash }, icon("trash"), "Trash"),
-      el("button", { class: "foot-btn", onClick: openSettings, title: `Settings (${MOD},)` }, icon("gear"), "Settings")),
+      $settingsBtn = el("button", { class: "foot-btn", onClick: openSettings, title: `Settings (${MOD},)` },
+        icon("gear"), "Settings", el("span", { class: "update-dot", "aria-label": "Update available", hidden: true }))),
     sidebarResizer(),
   );
   $crumb = el("div", { class: "crumb", "data-tauri-drag-region": "" });
@@ -1736,6 +1738,9 @@ function runMenu(id: string) {
     unsplit,
     "focus-other": focusOtherPane,
     "prev-tab": () => cycleTab(-1),
+    "zoom-in": () => stepZoom(1),
+    "zoom-out": () => stepZoom(-1),
+    "zoom-reset": () => stepZoom(0),
     help: () => import("@tauri-apps/plugin-opener")
       .then((o) => o.openUrl("https://github.com/charleskcisco/folio-software")).catch(fail),
   };
@@ -2199,9 +2204,106 @@ async function setScheme(scheme: Scheme) {
 
 // ── Keys ─────────────────────────────────────────────────────────────────
 
+// ── Update check ─────────────────────────────────────────────────────────
+// Folio asks GitHub for its newest published release (drafts and
+// pre-releases don't count) at launch and every six hours, and marks
+// Settings when there is a newer one. Nothing is sent but the request.
+const RELEASES = "https://api.github.com/repos/charleskcisco/folio-software/releases/latest";
+let update: { version: string; url: string } | null = null;
+let updateTimer = 0;
+
+/** -1, 0 or 1, comparing "0.2.10" with "0.2.9" as numbers. */
+function compareVersions(a: string, b: string): number {
+  const p = (v: string) => v.replace(/^v/, "").split(/[.+-]/).slice(0, 3).map((n) => parseInt(n, 10) || 0);
+  const [x, y] = [p(a), p(b)];
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0) ? -1 : 1;
+  return 0;
+}
+
+async function checkForUpdate() {
+  if (!S.updateCheck) return;
+  if (!("__TAURI_INTERNALS__" in window)) {
+    // Development view: ?update=1.2.3 pretends that release exists.
+    const v = new URLSearchParams(location.search).get("update");
+    if (v) { update = { version: v, url: "https://github.com/charleskcisco/folio-software/releases" }; showUpdate(); }
+    return;
+  }
+  try {
+    const { getVersion } = await import("@tauri-apps/api/app");
+    const mine = await getVersion();
+    const ctl = new AbortController();
+    const t = window.setTimeout(() => ctl.abort(), 10_000);
+    const r = await fetch(RELEASES, { headers: { Accept: "application/vnd.github+json" }, signal: ctl.signal });
+    clearTimeout(t);
+    if (!r.ok) return;                   // offline, rate-limited: try again later
+    const rel = await r.json() as { tag_name?: string; html_url?: string; draft?: boolean; prerelease?: boolean };
+    if (!rel.tag_name || rel.draft || rel.prerelease) return;
+    update = compareVersions(rel.tag_name, mine) > 0
+      ? { version: rel.tag_name.replace(/^v/, ""), url: rel.html_url || "https://github.com/charleskcisco/folio-software/releases" }
+      : null;
+  } catch { return; }                    // no network: nothing to say
+  showUpdate();
+}
+
+function showUpdate() {
+  ($settingsBtn.querySelector(".update-dot") as HTMLElement).hidden = !update;
+  $settingsBtn.title = update ? `Settings — Folio ${update.version} is available` : `Settings (${MOD},)`;
+}
+
+function startUpdateChecks() {
+  clearInterval(updateTimer);
+  if (!S.updateCheck) { update = null; showUpdate(); return; }
+  window.setTimeout(checkForUpdate, 4000);
+  updateTimer = window.setInterval(checkForUpdate, 6 * 60 * 60 * 1000);
+}
+
+function openReleasePage() {
+  import("@tauri-apps/plugin-opener")
+    .then((o) => o.openUrl(update?.url || "https://github.com/charleskcisco/folio-software/releases")).catch(fail);
+}
+
+/** The line at the top of Settings: what's new, or that Folio is current. */
+function updateRow(): HTMLElement {
+  if (update) {
+    return el("div", { class: "update-banner" },
+      el("span", { class: "update-dot" }),
+      el("span", { text: `Folio ${update.version} is available.` }),
+      el("button", { class: "btn small", text: "Download…", onClick: openReleasePage }));
+  }
+  return el("span", { hidden: true });
+}
+
+// ── Zoom: ⌘+ / ⌘- / ⌘0, the whole window, as in a browser ─────────────────
+const ZOOMS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+let zoom = Number(localStorage.getItem("folio.zoom")) || 1;
+async function applyZoom(z: number) {
+  zoom = Math.min(2, Math.max(0.67, z));
+  if (zoom === 1) localStorage.removeItem("folio.zoom"); else localStorage.setItem("folio.zoom", String(zoom));
+  document.documentElement.style.setProperty("--zoom", String(zoom));
+  if ("__TAURI_INTERNALS__" in window) {
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    await getCurrentWebview().setZoom(zoom).catch(fail);
+  } else {
+    (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = String(zoom);
+  }
+}
+function stepZoom(dir: 1 | -1 | 0) {
+  if (dir === 0) { applyZoom(1); toast("Zoom 100%", 1200); return; }
+  // The nearest level, then one step from it.
+  const at = ZOOMS.reduce((b, z, i) => Math.abs(z - zoom) < Math.abs(ZOOMS[b] - zoom) ? i : b, 0);
+  const next = ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, at + dir))];
+  applyZoom(next);
+  toast(`Zoom ${Math.round(next * 100)}%`, 1200);
+}
+
 function onKey(e: KeyboardEvent) {
   if (e.defaultPrevented) return;          // CodeMirror handled it
   const mod = isMac ? e.metaKey : e.ctrlKey;
+  // Zoom works anywhere, dialogs included.
+  if (mod && !e.altKey && !(isMac && e.ctrlKey)) {
+    const dir = ({ Equal: 1, NumpadAdd: 1, Minus: -1, NumpadSubtract: -1, Digit0: 0, Numpad0: 0 } as const)[e.code as "Equal"];
+    if (dir !== undefined) { e.preventDefault(); stepZoom(dir); return; }
+  }
   if (!document.getElementById("overlay")!.hidden) return;
   if (e.key === "Escape") {
     if (!$findBar.hidden) { closeFind(); e.preventDefault(); return; }
@@ -2514,9 +2616,16 @@ async function openSettings() {
 
   const close = overlay(el("div", { class: "dialog wide settings", role: "dialog", "aria-label": "Settings" },
     el("h2", { text: "Settings" }),
+    updateRow(),
     el("h3", { text: "General" }),
     vaultRow(),
     citationRows(),
+    settingRow("Check for updates", segmented("Check for updates", [[true, "On"], [false, "Off"]],
+      S.updateCheck, async (on) => {
+        S.updateCheck = on;
+        await setSetting("update_check", on);
+        startUpdateChecks();
+      }), "Asks GitHub every few hours whether a newer Folio has been released."),
     el("h3", { text: "Interface" }),
     settingRow("Theme", segmented("Theme", SCHEMES, S.scheme, (v) => setScheme(v)),
       "Folio's color schemes."),
@@ -2609,6 +2718,7 @@ export async function start() {
     windowLabel = getCurrentWindow().label;
   }
   buildLayout();
+  if (zoom !== 1) applyZoom(zoom);
   toggleSidebar(localStorage.getItem("folio.sidebar") !== "hidden");
   setSidebarWidth(Number(localStorage.getItem("folio.sidebarWidth")) || SIDEBAR_W.normal);
   setView("empty");
@@ -2639,6 +2749,7 @@ export async function start() {
   S.exportFont = typeof cfg.export_font === "string" ? cfg.export_font : "";
   S.sidebarLabel = cfg.sidebar_label === "title" ? "title" : "name";
   S.sidebarFolders = cfg.sidebar_folders !== false;
+  S.updateCheck = cfg.update_check !== false;
   applyTheme(cfg.color_scheme);
   S.font = typeof cfg.editor_font === "string" ? cfg.editor_font : "";
   applyFont(S.font);
@@ -2681,6 +2792,7 @@ export async function start() {
   // Autosave on Folio's own interval (0 = off); the list follows the
   // vault the way the terminal's watcher does.
   startAutosave();
+  startUpdateChecks();
   await saveBeforeClosing();
   window.setInterval(() => { if (document.hasFocus()) refreshList(); }, 30_000);
   window.addEventListener("blur", () => { if (doc && !doc.conflict) save(); });

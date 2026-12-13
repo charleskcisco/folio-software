@@ -65,7 +65,7 @@ input, textarea { font: inherit; color: inherit; }
   padding: 0 12px 12px; box-sizing: border-box;
 }
 /* The same height as the toolbar beside it, so the two rows line up. */
-.brand { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; height: 51px; flex: none; }
+.brand { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; min-height: calc(51px / var(--zoom, 1)); flex: none; }
 .wordmark { font: 600 21px var(--display); }
 .icon-btn {
   width: 30px; height: 30px; border-radius: 7px; border: 1px solid var(--line);
@@ -121,9 +121,14 @@ body.no-sidebar .show-sidebar { display: inline-flex; flex: none; }
 /* macOS: the window's buttons sit in the first row, at its left -- over
    the sidebar, or, with the sidebar hidden, over the toolbar or the first
    side's tab row. */
-body.mac:not(.fullscreen) .brand { padding-left: 84px; }
+   Zoomed (⌘+/⌘-), the page scales but those buttons don't: --zoom keeps
+   the room for them, and the row's height, the same on screen. */
+body.mac:not(.fullscreen) .brand { padding-left: calc(84px / var(--zoom, 1)); }
 body.mac.no-sidebar:not(.fullscreen) .toolbar,
-body.mac.no-sidebar:not(.fullscreen) .panes.split .pane:first-child .pane-head { padding-left: 90px; }
+body.mac.no-sidebar:not(.fullscreen) .panes.split .pane:first-child .pane-head { padding-left: calc(90px / var(--zoom, 1)); }
+body.mac .toolbar, body.mac .panes.split .pane-head {
+  box-sizing: border-box; min-height: calc(51px / var(--zoom, 1)); padding-top: 0; padding-bottom: 0;
+}
 
 /* Panes: one document, or two side by side or one above the other. */
 .panes { flex: 1; min-width: 0; min-height: 0; display: flex; }
@@ -301,6 +306,15 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .status { display: flex; gap: 18px; padding: 7px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; min-height: 18px; }
 /* The count is a button, and looks like one: an outlined chip with an
    up-down mark, even when counting is off. */
+/* A newer Folio has been released: a dot on Settings, a line inside. */
+.update-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; margin-left: auto; }
+.update-dot[hidden] { display: none; }
+.update-banner {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px; margin: 4px 0 6px;
+  border-radius: 8px; border: 1px solid var(--line); background: var(--field);
+}
+.update-banner .update-dot { margin-left: 0; }
+.update-banner span:nth-child(2) { flex: 1; }
 .status .count {
   display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px 0 8px;
   border: 1px solid var(--line); border-radius: 999px; background: transparent;
