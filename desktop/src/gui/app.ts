@@ -112,6 +112,8 @@ const ICON = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   check: '<path d="M5 12l5 5L20 7"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  terminal: '<path d="M5 7l5 5-5 5M12 18h7"/>',
+  cycle: '<path d="M7 10l5-5 5 5M7 14l5 5 5-5"/>',
 };
 function icon(name: keyof typeof ICON, size = 16): SVGElement {
   const wrap = document.createElement("span");
@@ -189,8 +191,8 @@ function buildLayout() {
   $tabSlot = el("div", { class: "tab-slot" });
   $showSidebar = sidebarButton("Show the sidebar", "show-sidebar");
   $toolbarEnd = el("div", { class: "toolbar-end" }, arrangeButton(),
-    el("button", { class: "toolbar-cmd", title: `Commands (${MOD}P)`, onClick: openPalette },
-      "Commands", el("span", { class: "shortcut", text: `${MOD}P` })));
+    el("button", { class: "icon-btn plain toolbar-cmd", "aria-label": "Commands",
+      title: `Commands (${MOD}P)`, onClick: openPalette }, icon("terminal")));
   $toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
     $showSidebar, $tabSlot, $crumb, $toolbarEnd);
   const toolbar = $toolbar;
@@ -234,7 +236,7 @@ function toggleSidebar(show?: boolean) {
 }
 
 // Drag the sidebar's right edge to resize it; double-click to reset.
-const SIDEBAR_W = { min: 180, max: 480, normal: 260 };
+const SIDEBAR_W = { min: 210, max: 480, normal: 260 };
 function setSidebarWidth(w: number) {
   const width = Math.round(Math.min(SIDEBAR_W.max, Math.max(SIDEBAR_W.min, w)));
   document.body.style.setProperty("--sidebar-w", `${width}px`);
@@ -411,7 +413,8 @@ function makePane(): Pane {
   const host = el("div", { class: "editor" });
   const editor = createEditor(host, editorOpts());
   const $editorWrap = el("div", { class: "doc" }, el("div", { class: "page" }, $details, host));
-  const $tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Open notes", hidden: true });
+  const $tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Open notes", hidden: true,
+    "data-tauri-drag-region": "" });
   const head = el("div", { class: "pane-head", "data-tauri-drag-region": "" });
   const root = el("section", { class: "pane" }, head, $editorWrap);
   const p: Pane = { root, head, $tabs, $editorWrap, $details, editor, tabs: [], active: -1 };
@@ -474,17 +477,19 @@ function layoutPanes() {
 }
 
 /** Two documents, side by side ("row") or one above the other ("column").
- *  Already split: just turn the split. Otherwise the note in front opens
- *  in the new pane too, as Obsidian's Split right does, ready to be
- *  swapped for another from the sidebar. */
+ *  Already split: just turn the split. Otherwise the note in front moves
+ *  to the new side by itself, and the other tabs stay where they were.
+ *  With only the one note open, it shows on both sides. */
 async function splitView(dir: "row" | "column") {
   splitDir = dir;
   if (panes.length > 1) { layoutPanes(); return; }
   const note = doc?.path;
   if (!note || S.view !== "editor") { toast("Open a note first."); return; }
+  const from = cur;
   const p = makePane();
   panes.push(p);
   layoutPanes();
+  if (from.tabs.length > 1) { await moveTab(from, from.active, p); return; }
   cur = p;
   await openNote(note, "tab");
   paneFocused();
@@ -1362,8 +1367,9 @@ function renderStatus() {
   const unit = countMode === "words" ? "word" : "paragraph";
   $status.append(
     el("button", { class: "count" + (countMode === "off" ? " off" : ""),
-      title: "Click to count words, paragraphs, or neither", onClick: cycleCount,
-      text: countMode === "off" ? "Count" : `${n.toLocaleString()} ${unit}${n === 1 ? "" : "s"}` }),
+      title: "Click to count words, paragraphs, or neither", onClick: cycleCount },
+      el("span", { text: countMode === "off" ? "Count off" : `${n.toLocaleString()} ${unit}${n === 1 ? "" : "s"}` }),
+      icon("cycle")),
     el("span", { text: state }));
 }
 
@@ -2594,6 +2600,10 @@ async function saveBeforeClosing() {
 // ── Start ────────────────────────────────────────────────────────────────
 
 export async function start() {
+  // An error the app's webview would otherwise swallow: show it.
+  const shown = (e: unknown) => { try { toast(`Error: ${e instanceof Error ? e.message : String(e)}`); } catch { /* none */ } };
+  window.addEventListener("error", (e) => shown(e.error ?? e.message));
+  window.addEventListener("unhandledrejection", (e) => shown(e.reason));
   if ("__TAURI_INTERNALS__" in window) {
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     windowLabel = getCurrentWindow().label;
@@ -2633,6 +2643,13 @@ export async function start() {
   S.font = typeof cfg.editor_font === "string" ? cfg.editor_font : "";
   applyFont(S.font);
   window.addEventListener("keydown", onCommandKey, true);
+  // In full screen the Mac's window buttons go, and the room kept for them
+  // with them. Judged from the window's size, which macOS reports
+  // reliably, unlike its full-screen flag.
+  const fullScreen = () => document.body.classList.toggle("fullscreen",
+    Math.abs(window.innerWidth - screen.width) < 2 && Math.abs(window.innerHeight - screen.height) < 2);
+  window.addEventListener("resize", fullScreen);
+  fullScreen();
   // Back from another app -- the PDF just opened, File Explorer -- with
   // nothing focused, the keyboard would go nowhere: give it to the note.
   window.addEventListener("focus", () => {

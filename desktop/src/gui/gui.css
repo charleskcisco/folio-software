@@ -117,7 +117,13 @@ body.resizing { cursor: col-resize; user-select: none; }
 .brand-btns { display: inline-flex; align-items: center; gap: 2px; }
 .show-sidebar { display: none; }
 body.no-sidebar .show-sidebar { display: inline-flex; flex: none; }
-.toolbar-end { display: flex; align-items: center; gap: 10px; flex: none; margin-left: auto; }
+.toolbar-end { display: flex; align-items: center; gap: 2px; flex: none; margin-left: auto; }
+/* macOS: the window's buttons sit in the first row, at its left -- over
+   the sidebar, or, with the sidebar hidden, over the toolbar or the first
+   side's tab row. */
+body.mac:not(.fullscreen) .brand { padding-left: 84px; }
+body.mac.no-sidebar:not(.fullscreen) .toolbar,
+body.mac.no-sidebar:not(.fullscreen) .panes.split .pane:first-child .pane-head { padding-left: 90px; }
 
 /* Panes: one document, or two side by side or one above the other. */
 .panes { flex: 1; min-width: 0; min-height: 0; display: flex; }
@@ -189,12 +195,9 @@ body.dragging-tab, body.dragging-tab * { cursor: grabbing !important; user-selec
 .btn.danger { background: var(--danger); color: #fff; }
 .btn:disabled { opacity: 0.55; cursor: default; }
 /* Commands in the toolbar: plain until hovered, like a native toolbar item. */
-.toolbar-cmd {
-  display: inline-flex; align-items: center; gap: 10px; height: 28px; padding: 0 10px;
-  border: 0; border-radius: 6px; background: transparent; color: var(--fg); font: inherit; font-size: 13px;
-}
-.toolbar-cmd:hover { background: var(--sel); }
-.toolbar-cmd .shortcut { color: var(--muted); font-size: 12px; letter-spacing: 0.04em; }
+/* Commands: the palette's symbol, as the deck's terminal prompt. */
+.toolbar-cmd { flex: none; }
+.toolbar-cmd:hover, .arrange-btn:hover { background: var(--sel); color: var(--fg); }
 kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--muted); }
 .link { border: 0; background: transparent; color: var(--accent); padding: 0; font-weight: 500; }
 .banner, .findbar {
@@ -287,9 +290,16 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
   text-underline-offset: 4px; text-decoration-skip-ink: none;
 }
 .status { display: flex; gap: 18px; padding: 7px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; min-height: 18px; }
-.status .count { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; cursor: pointer; }
-.status .count:hover { color: var(--fg); }
-.status .count.off { opacity: 0.55; }
+/* The count is a button, and looks like one: an outlined chip with an
+   up-down mark, even when counting is off. */
+.status .count {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px 0 8px;
+  border: 1px solid var(--line); border-radius: 999px; background: transparent;
+  color: inherit; font: inherit; cursor: pointer;
+}
+.status .count svg { width: 11px; height: 11px; opacity: 0.7; }
+.status .count:hover { color: var(--fg); background: var(--sel); }
+.status .count.off { font-style: italic; }
 
 /* Side panels */
 .panel { flex: 0 0 300px; overflow: auto; border-left: 1px solid var(--line); padding: 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; }

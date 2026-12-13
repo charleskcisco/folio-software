@@ -118,6 +118,17 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
         .cloned()
         .ok_or("no window labelled 'main' in tauri.conf.json")?;
     config.label = label.to_string();
+    // The new interface puts its tabs in the title bar, beside the window
+    // buttons, as Notes and Obsidian do; the classic one keeps the plain
+    // title bar it draws its frame under. (Switching restarts Folio, so a
+    // window never changes interface.)
+    #[cfg(target_os = "macos")]
+    if ui_mode() == "gui" {
+        config.title_bar_style = tauri::TitleBarStyle::Overlay;
+        config.hidden_title = true;
+        // Centred on the 51px first row of the sidebar and toolbar.
+        config.traffic_light_position = Some(tauri::utils::config::LogicalPosition { x: 18.0, y: 27.0 });
+    }
     if let Some((x, y)) = offset_from {
         // Cascade from the window it was opened from, as Mac apps do.
         config.x = Some(x + 28.0);
