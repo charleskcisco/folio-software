@@ -5,7 +5,7 @@
 // rules (rules.ts, checked against the core), misspelled words are
 // underlined from the core's spell check, and every programmatic change
 // goes through CodeMirror's transactions, so undo covers it.
-import { EditorState, Prec, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
+import { Annotation, ChangeSet, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
   Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate, WidgetType, keymap,
   drawSelection, highlightActiveLine,
@@ -342,8 +342,22 @@ function continueList(view: EditorView): boolean {
 
 // ── The editor ───────────────────────────────────────────────────────────
 
+// A change copied from another pane showing the same note. It is not
+// copied back, and is not in this pane's undo history: each pane undoes
+// only its own typing.
+const fromOtherPane = Annotation.define<boolean>();
+const remoteSpec = (changes: ChangeSet) => ({
+  changes, annotations: [fromOtherPane.of(true), Transaction.addToHistory.of(false)],
+});
+/** Whether an update came from another pane rather than typing here. */
+export const isFromOtherPane = (u: ViewUpdate) => u.transactions.some((tr) => tr.annotation(fromOtherPane));
+/** A put-aside tab's state, with another pane's change applied. */
+export const withChanges = (state: EditorState, changes: ChangeSet) => state.update(remoteSpec(changes)).state;
+
 export type Editor = {
   view: EditorView;
+  /** Apply a change made to the same note in another pane. */
+  applyRemote(changes: ChangeSet): void;
   getText(): string;
   /** Load a note: replaces the text and clears undo history. */
   setText(text: string): void;
@@ -371,7 +385,9 @@ export type Editor = {
 };
 
 export function createEditor(parent: HTMLElement, opts: {
-  onChange: () => void;
+  /** Called with the update, so the app can tell which pane changed and
+   *  copy the change to another showing the same note. */
+  onChange: (view: EditorView, u: ViewUpdate) => void;
   keys: { key: string; run: () => void }[];
   /** Show a table's right-click menu. */
   onTableMenu: (items: TableMenuItem[], e: MouseEvent) => void;
@@ -401,12 +417,13 @@ export function createEditor(parent: HTMLElement, opts: {
       "aria-label": "Note", spellcheck: "false", autocorrect: "off",
       autocapitalize: "off", writingsuggestions: "false",
     }),
-    EditorView.updateListener.of((u) => { if (u.docChanged) opts.onChange(); }),
+    EditorView.updateListener.of((u) => { if (u.docChanged) opts.onChange(u.view, u); }),
   ];
   const view = new EditorView({ parent, state: EditorState.create({ doc: "", extensions: extensions() }) });
 
   const ed: Editor = {
     view,
+    applyRemote: (changes) => view.dispatch(remoteSpec(changes)),
     getText: () => view.state.doc.toString(),
     setText(text) {
       view.setState(EditorState.create({ doc: text, extensions: extensions() }));

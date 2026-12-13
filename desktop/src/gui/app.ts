@@ -4,7 +4,9 @@
 // this and the deck behave identically; this file only draws and asks.
 import { invoke } from "@tauri-apps/api/core";
 import { Service, ServiceError, CHANGED_ON_DISK } from "./service";
-import { createEditor, type Editor } from "./editor";
+import { createEditor, isFromOtherPane, withChanges, type Editor } from "./editor";
+import type { EditorView, ViewUpdate } from "@codemirror/view";
+import type { TableMenuItem } from "./table";
 import { rank } from "./rules";
 import { bindable, comboFromEvent, formatCombo, RESERVED } from "./keys";
 import type { EditorState } from "@codemirror/state";
@@ -61,8 +63,15 @@ let doc: Doc | null = null;     // the active tab's note
 // lives in the editor itself (state: null). A tab is saved when it is put
 // aside, so only the shown one can have unsaved typing.
 type Tab = { doc: Doc; state: EditorState | null; scroll: number };
-let tabs: Tab[] = [];
-let active = -1;
+type Pane = {
+  root: HTMLElement; head: HTMLElement; $tabs: HTMLElement;
+  $editorWrap: HTMLElement; $details: HTMLElement; editor: Editor;
+  tabs: Tab[]; active: number;
+};
+let panes: Pane[] = [];
+let cur!: Pane;                      // the focused pane
+let splitDir: "row" | "column" = "row";
+let splitRatio = 0.5;
 // This window's name: "main" for the first, then one per window opened.
 let windowLabel = "main";
 
@@ -138,8 +147,8 @@ function shortDate(epochSecs: number): string {
 
 // ── Layout ───────────────────────────────────────────────────────────────
 
-let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $tabs: HTMLElement, $main: HTMLElement,
-  $editorWrap: HTMLElement, editor: Editor, $details: HTMLElement,
+let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: HTMLElement,
+  $panes: HTMLElement, $divider: HTMLElement, $tabSlot: HTMLElement,
   $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement, $exportsView: HTMLElement,
   $findBar: HTMLElement;
 
@@ -166,7 +175,8 @@ function buildLayout() {
     el("div", { class: "drag", "data-tauri-drag-region": "" }),
     el("div", { class: "brand", "data-tauri-drag-region": "" },
       el("span", { class: "wordmark", text: "Folio", "data-tauri-drag-region": "" }),
-      el("button", { class: "icon-btn", "aria-label": "New note", title: `New note (${MOD}N)`, onClick: newNote }, icon("plus"))),
+      el("span", { class: "brand-btns" }, sidebarButton("Hide the sidebar"),
+        el("button", { class: "icon-btn", "aria-label": "New note", title: `New note (${MOD}N)`, onClick: newNote }, icon("plus")))),
     el("label", { class: "search" }, icon("search", 15), $search),
     $list,
     el("div", { class: "foot" },
@@ -176,31 +186,19 @@ function buildLayout() {
     sidebarResizer(),
   );
   $crumb = el("div", { class: "crumb", "data-tauri-drag-region": "" });
-  $tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Open notes", hidden: true });
+  $tabSlot = el("div", { class: "tab-slot" });
   const toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
-    el("button", { class: "icon-btn plain", "aria-label": "Show or hide the sidebar",
-      title: "Sidebar", onClick: () => toggleSidebar(),
-      // Named on hover, so a key changed in Settings shows here too.
-      onMouseenter: (e: MouseEvent) => {
-        const k = keyFor("sidebar");
-        (e.currentTarget as HTMLElement).title = k ? `Sidebar (${formatCombo(k)})` : "Sidebar";
-      } }, icon("sidebar")),
-    $tabs, $crumb,
+    sidebarButton("Show the sidebar", "show-sidebar"),
+    $tabSlot, $crumb, arrangeButton(),
     el("button", { class: "toolbar-cmd", title: `Commands (${MOD}P)`, onClick: openPalette },
       "Commands", el("span", { class: "shortcut", text: `${MOD}P` })));
   $banner = el("div", { class: "banner", hidden: true });
   $findBar = el("div", { class: "findbar", hidden: true });
-  $details = el("section", { class: "details" });
-  const editorHost = el("div", { class: "editor" });
-  editor = createEditor(editorHost, {
-    onChange: onEdit,
-    keys: [
-      { key: "Mod-b", run: () => editCommand("edit.bold").catch(fail) },
-      { key: "Mod-i", run: () => editCommand("edit.italic").catch(fail) },
-    ],
-    onTableMenu: (items, e) => { popupMenu(items, e); },
-  });
-  $editorWrap = el("div", { class: "doc" }, el("div", { class: "page" }, $details, editorHost));
+  panes = [makePane()];
+  cur = panes[0];
+  $panes = el("div", { class: "panes" }, cur.root);
+  $divider = paneDivider();
+  $tabSlot.append(cur.$tabs);
   $panel = el("aside", { class: "panel", hidden: true });
   $exportsView = el("div", { class: "exports", hidden: true });
   const empty = el("div", { class: "empty" },
@@ -208,10 +206,21 @@ function buildLayout() {
     el("button", { class: "btn", onClick: newNote, text: `New note` }));
   $status = el("footer", { class: "status" });
   $main = el("main", { class: "main" }, toolbar, $banner, $findBar,
-    el("div", { class: "body-row" }, $editorWrap, $exportsView, empty, $panel), $status);
+    el("div", { class: "body-row" }, $panes, $exportsView, empty, $panel), $status);
   document.body.append(sidebar, $main,
     el("div", { id: "overlay", hidden: true }),
     el("div", { id: "toast", role: "status", hidden: true }));
+}
+
+/** The sidebar's show/hide button. Its tooltip names the key, read on
+ *  hover so a key changed in Settings shows. */
+function sidebarButton(label: string, extra = ""): HTMLElement {
+  return el("button", { class: `icon-btn plain ${extra}`.trim(), "aria-label": label, title: label,
+    onClick: () => toggleSidebar(),
+    onMouseenter: (e: MouseEvent) => {
+      const k = keyFor("sidebar");
+      (e.currentTarget as HTMLElement).title = k ? `${label} (${formatCombo(k)})` : label;
+    } }, icon("sidebar"));
 }
 
 // The sidebar hides as in Finder and Notes: ⌃⌘S on a Mac, Ctrl+\ elsewhere,
@@ -252,7 +261,7 @@ function sidebarResizer(): HTMLElement {
 
 function setView(view: typeof S.view) {
   S.view = view;
-  $editorWrap.hidden = view !== "editor";
+  $panes.hidden = view !== "editor";
   $exportsView.hidden = view !== "exports";
   ($main.querySelector(".empty") as HTMLElement).hidden = view !== "empty";
   $panel.hidden = view !== "editor" || !S.panel;
@@ -361,42 +370,310 @@ function renderList() {
   }
 }
 
+// ── Panes ────────────────────────────────────────────────────────────────
+// One document, or two: side by side, or one above the other. Each pane
+// has its own tabs and editor. The focused one is `cur`, and everything
+// that acts on "the note" -- the palette, Document details, export, ⌘S,
+// the status bar -- acts on its note. A note open in both panes shares one
+// Doc, and what is typed in one is copied into the other.
+
+const editorOpts = () => ({
+  onChange: onEdit,
+  keys: [
+    { key: "Mod-b", run: () => editCommand("edit.bold").catch(fail) },
+    { key: "Mod-i", run: () => editCommand("edit.italic").catch(fail) },
+  ],
+  onTableMenu: (items: TableMenuItem[], e: MouseEvent) => { popupMenu(items, e); },
+});
+
+function makePane(): Pane {
+  const $details = el("section", { class: "details" });
+  const host = el("div", { class: "editor" });
+  const editor = createEditor(host, editorOpts());
+  const $editorWrap = el("div", { class: "doc" }, el("div", { class: "page" }, $details, host));
+  const $tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Open notes", hidden: true });
+  const head = el("div", { class: "pane-head" });
+  const root = el("section", { class: "pane" }, head, $editorWrap);
+  const p: Pane = { root, head, $tabs, $editorWrap, $details, editor, tabs: [], active: -1 };
+  // Clicking or tabbing into a pane makes it the one commands act on.
+  root.addEventListener("pointerdown", () => focusPane(p), true);
+  root.addEventListener("focusin", () => focusPane(p));
+  return p;
+}
+
+const shownTab = (p: Pane): Tab | null => (p.active >= 0 ? p.tabs[p.active] : null);
+const shownDoc = (p: Pane): Doc | null => shownTab(p)?.doc ?? null;
+const paneOf = (t: Tab): Pane | undefined => panes.find((q) => q.tabs.includes(t));
+const otherPane = (p: Pane): Pane | undefined => panes.find((q) => q !== p);
+/** Every tab holding a note, in any pane. */
+function holders(d: Doc | string): Tab[] {
+  return panes.flatMap((q) => q.tabs.filter((t) => (typeof d === "string" ? t.doc.path === d : t.doc === d)));
+}
+
+/** Make p the pane commands act on. Redraws nothing in the pane itself,
+ *  so a click that brought it into focus still lands. */
+function focusPane(p: Pane) {
+  if (p === cur || !panes.includes(p)) return;
+  cur = p;
+  paneFocused();
+}
+
+function paneFocused() {
+  syncDoc();
+  for (const q of panes) q.root.classList.toggle("focused", panes.length > 1 && q === cur);
+  $findBar.hidden = true;
+  if (doc) renderDetails(false);
+  renderBanner(); renderList(); renderStatus(); updateCounts();
+  if (S.panel && S.view === "editor") renderPanel();
+  rememberTabs();
+}
+
+/** Put the panes, the divider between them, and each pane's tab strip in
+ *  place: the strip goes in the toolbar for one document, above each pane
+ *  for two. Panes already in place are left there, keeping their scroll. */
+function layoutPanes() {
+  $panes.classList.toggle("split", panes.length > 1);
+  $panes.classList.toggle("column", splitDir === "column");
+  if (panes.length > 1) {
+    if (panes[0].root.parentElement !== $panes) $panes.prepend(panes[0].root);
+    if ($divider.previousElementSibling !== panes[0].root) panes[0].root.after($divider);
+    if ($divider.nextElementSibling !== panes[1].root) $divider.after(panes[1].root);
+    panes[0].root.style.flex = `${splitRatio} 1 0`;
+    panes[1].root.style.flex = `${1 - splitRatio} 1 0`;
+    for (const q of panes) q.head.append(q.$tabs);
+  } else {
+    $divider.remove();
+    if (panes[0].root.parentElement !== $panes) $panes.append(panes[0].root);
+    panes[0].root.style.flex = "";
+    $tabSlot.append(panes[0].$tabs);
+  }
+  for (const q of panes) q.root.classList.toggle("focused", panes.length > 1 && q === cur);
+  renderTabs();
+  rememberTabs();
+}
+
+/** Two documents, side by side ("row") or one above the other ("column").
+ *  Already split: just turn the split. Otherwise the note in front opens
+ *  in the new pane too, as Obsidian's Split right does, ready to be
+ *  swapped for another from the sidebar. */
+async function splitView(dir: "row" | "column") {
+  splitDir = dir;
+  if (panes.length > 1) { layoutPanes(); return; }
+  const note = doc?.path;
+  if (!note || S.view !== "editor") { toast("Open a note first."); return; }
+  const p = makePane();
+  panes.push(p);
+  layoutPanes();
+  cur = p;
+  await openNote(note, "tab");
+  paneFocused();
+  p.editor.focus();
+}
+
+/** Back to one document. The other pane's tabs join this one's, so
+ *  nothing is closed by it. */
+async function unsplit() {
+  if (panes.length < 2) return;
+  const keep = cur, gone = otherPane(cur)!;
+  if (gone.active >= 0) stashTab(gone);
+  for (const t of gone.tabs) {
+    if (keep.tabs.some((k) => k.doc === t.doc)) continue;     // open here already
+    keep.tabs.push(t);
+  }
+  gone.tabs = [];
+  removePane(gone);
+}
+
+function removePane(p: Pane) {
+  p.editor.view.destroy();
+  p.root.remove();
+  panes = panes.filter((q) => q !== p);
+  cur = panes[0];
+  layoutPanes();
+  paneFocused();
+  if (S.view === "editor" && cur.active >= 0) display(cur.active);
+}
+
+function swapPanes() {
+  if (panes.length < 2) return;
+  panes.reverse();
+  splitRatio = 1 - splitRatio;
+  $panes.prepend(panes[0].root);
+  layoutPanes();
+}
+
+function focusOtherPane() {
+  const o = otherPane(cur);
+  if (!o) return;
+  focusPane(o);
+  o.editor.focus();
+}
+
+/** Move tab i of `from` to pane `to`. A note already open there is
+ *  switched to rather than opened twice. A pane left with no tabs closes. */
+async function moveTab(from: Pane, i: number, to: Pane) {
+  const t = from.tabs[i];
+  if (!t || from === to) return;
+  const wasShown = i === from.active;
+  if (wasShown) stashTab(from);
+  from.tabs.splice(i, 1);
+  if (to.active >= 0) stashTab(to);
+  const there = to.tabs.findIndex((x) => x.doc === t.doc);
+  if (there < 0) to.tabs.splice(to.active + 1, 0, t);
+  if (!from.tabs.length) {
+    from.active = -1;
+    if (panes.length > 1) removePaneQuietly(from);
+  } else if (wasShown) showInPane(from, Math.min(i, from.tabs.length - 1));
+  else if (i < from.active) from.active--;
+  cur = to;
+  paneFocused();
+  display(there >= 0 ? there : to.tabs.indexOf(t));
+}
+
+function removePaneQuietly(p: Pane) {
+  p.editor.view.destroy();
+  p.root.remove();
+  panes = panes.filter((q) => q !== p);
+  if (cur === p) cur = panes[0];
+  layoutPanes();
+}
+
+/** Drag the divider between the panes to resize them; double-click to
+ *  make them even. */
+function paneDivider(): HTMLElement {
+  const handle = el("div", { class: "pane-divider", role: "separator",
+    title: "Drag to resize; double-click to even out" });
+  handle.addEventListener("pointerdown", (e: PointerEvent) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing-panes", splitDir === "row" ? "resizing" : "resizing-rows");
+    const r = $panes.getBoundingClientRect();
+    const move = (ev: PointerEvent) => {
+      const f = splitDir === "row" ? (ev.clientX - r.left) / r.width : (ev.clientY - r.top) / r.height;
+      splitRatio = Math.min(0.8, Math.max(0.2, f));
+      layoutPanes();
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      document.body.classList.remove("resizing-panes", "resizing", "resizing-rows");
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up, { once: true });
+    handle.addEventListener("lostpointercapture", up, { once: true });
+  });
+  handle.addEventListener("dblclick", () => { splitRatio = 0.5; layoutPanes(); });
+  return handle;
+}
+
+// The Arrange menu: the toolbar's split button opens it on hover, as the
+// green window button does, or on a click.
+const ARRANGE_ICON = {
+  row: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M12 4v16"/>',
+  column: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 12h18"/>',
+  single: '<rect x="3" y="4" width="18" height="16" rx="2.5"/>',
+  swap: '<path d="M4 9h14l-4-4M20 15H6l4 4"/>',
+};
+function arrangeIcon(name: keyof typeof ARRANGE_ICON, size = 20): SVGElement {
+  const wrap = document.createElement("span");
+  wrap.innerHTML = `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ARRANGE_ICON[name]}</svg>`;
+  return wrap.firstChild as SVGElement;
+}
+
+let arrangeTimer = 0;
+function arrangeButton(): HTMLElement {
+  const btn = el("button", { class: "icon-btn plain arrange-btn", "aria-label": "Arrange documents",
+    "aria-haspopup": "true", title: "Arrange documents" }, arrangeIcon("row", 16));
+  btn.addEventListener("click", () => {
+    if (document.querySelector(".arrange-pop")) closeArrange(); else openArrange(btn);
+  });
+  btn.addEventListener("mouseenter", () => {
+    clearTimeout(arrangeTimer);
+    arrangeTimer = window.setTimeout(() => { if (!document.querySelector(".arrange-pop")) openArrange(btn); }, 450);
+  });
+  btn.addEventListener("mouseleave", () => { clearTimeout(arrangeTimer); arrangeTimer = window.setTimeout(closeArrange, 350); });
+  return btn;
+}
+
+function closeArrange() {
+  document.querySelector(".arrange-pop")?.remove();
+  window.removeEventListener("mousedown", arrangeAway, true);
+  window.removeEventListener("keydown", arrangeAway, true);
+}
+function arrangeAway(ev: Event) {
+  if (ev instanceof KeyboardEvent && ev.key !== "Escape") return;
+  if (ev.target instanceof Node && (document.querySelector(".arrange-pop")?.contains(ev.target)
+      || document.querySelector(".arrange-btn")?.contains(ev.target))) return;
+  closeArrange();
+}
+
+function openArrange(btn: HTMLElement) {
+  closeArrange();
+  const split = panes.length > 1;
+  const tile = (name: keyof typeof ARRANGE_ICON, label: string, on: boolean, run: () => unknown, disabled = false) =>
+    el("button", { title: label, "aria-label": label, "aria-pressed": String(on), disabled,
+      onClick: () => { closeArrange(); run(); } }, arrangeIcon(name));
+  const noNote = !doc || S.view !== "editor";
+  const r = btn.getBoundingClientRect();
+  const pop = el("div", { class: "arrange-pop", role: "menu",
+    style: `top: ${r.bottom + 6}px; right: ${Math.max(8, window.innerWidth - r.right)}px` },
+    el("h4", { text: "Arrange" }),
+    el("div", { class: "tiles" },
+      tile("single", "One document", !split, unsplit, !split),
+      tile("row", "Side by side", split && splitDir === "row", () => splitView("row"), noNote && !split),
+      tile("column", "One above the other", split && splitDir === "column", () => splitView("column"), noNote && !split),
+      tile("swap", "Swap sides", false, swapPanes, !split)));
+  pop.addEventListener("mouseenter", () => clearTimeout(arrangeTimer));
+  pop.addEventListener("mouseleave", () => { arrangeTimer = window.setTimeout(closeArrange, 350); });
+  document.body.append(pop);
+  window.addEventListener("mousedown", arrangeAway, true);
+  window.addEventListener("keydown", arrangeAway, true);
+}
+
 // ── Opening, editing, saving ─────────────────────────────────────────────
 
 function currentText(): string {
-  return doc ? doc.fm + editor.getText() : "";
+  return doc ? doc.fm + cur.editor.getText() : "";
 }
 
-function syncDoc() { doc = active >= 0 ? tabs[active].doc : null; }
+function syncDoc() { doc = cur ? shownDoc(cur) : null; }
 
 /** A tab's full text, wherever its editor state is. */
 function tabText(t: Tab): string {
-  if (t.state === null) return currentText();
-  return t.doc.fm + t.state.doc.toString();
+  if (t.state !== null) return t.doc.fm + t.state.doc.toString();
+  const p = paneOf(t);
+  return t.doc.fm + (p ? p.editor.getText() : "");
 }
 
-/** Put the shown tab's editor state aside. */
-function stashActive() {
-  const t = tabs[active];
+/** Put a pane's shown tab's editor state aside. */
+function stashTab(p: Pane) {
+  const t = shownTab(p);
   if (!t || t.state !== null) return;
-  t.state = editor.saveState();
-  t.scroll = $editorWrap.scrollTop;
+  t.state = p.editor.saveState();
+  t.scroll = p.$editorWrap.scrollTop;
+}
+function stashActive() { stashTab(cur); }
+
+/** Put tab i's state into its pane's editor, without anything else. */
+function showInPane(p: Pane, i: number) {
+  p.active = i;
+  const t = p.tabs[i];
+  if (t.state !== null) { p.editor.restoreState(t.state); t.state = null; }
+  p.$editorWrap.scrollTop = t.scroll;
+  if (p === cur) syncDoc();
 }
 
-/** Show tab i (its state is put into the editor). */
+/** Show tab i of the focused pane. */
 function display(i: number) {
-  active = i;
-  syncDoc();
-  const t = tabs[i];
-  if (t.state !== null) { editor.restoreState(t.state); t.state = null; }
+  showInPane(cur, i);
+  const t = cur.tabs[i];
   setView("editor");
-  $editorWrap.scrollTop = t.scroll;
+  cur.$editorWrap.scrollTop = t.scroll;
   renderDetails();
   renderBanner();
   renderList();
   renderTabs();
   revealInFolders(t.doc.name);
-  editor.focus();
+  cur.editor.focus();
   scheduleSpelling(0);
   if (S.panel) renderPanel();
   updateCounts();
@@ -404,9 +681,9 @@ function display(i: number) {
 }
 
 async function switchTab(i: number) {
-  if (i < 0 || i >= tabs.length) return;
-  if (i === active && S.view === "editor") return;
-  if (i !== active) {
+  if (i < 0 || i >= cur.tabs.length) return;
+  if (i === cur.active && S.view === "editor") return;
+  if (i !== cur.active) {
     if (doc && !doc.conflict) await save();
     stashActive();
   }
@@ -414,40 +691,52 @@ async function switchTab(i: number) {
 }
 
 /** Open a note: in the shown tab ("here"), or a new tab beside it. A note
- *  already open in a tab is switched to rather than opened twice. */
+ *  already open in a tab of this pane is switched to rather than opened
+ *  twice; one open in the other pane shares its text. */
 async function openNote(path: string, where: "here" | "tab" = "here") {
-  const open = tabs.findIndex((t) => t.doc.path === path);
+  const open = cur.tabs.findIndex((t) => t.doc.path === path);
   if (open >= 0) { await switchTab(open); return; }
   try {
-    const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path });
-    const n = S.notes.find((x) => x.path === path);
-    const { fm, body } = split(r.text);
-    const d: Doc = { path, name: n?.name ?? path.split(/[\\/]/).pop()!.replace(/\.md$/, ""), fm,
-                     mtime: r.mtime_ns, saved: r.text, conflict: false, saving: false };
-    const tab: Tab = { doc: d, state: editor.newState(body), scroll: 0 };
-    if (active < 0) {
-      tabs = [tab];
+    const other = holders(path)[0];
+    let d: Doc, body: string;
+    if (other) {
+      d = other.doc;
+      body = split(tabText(other)).body;
+    } else {
+      const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path });
+      const n = S.notes.find((x) => x.path === path);
+      const parts = split(r.text);
+      body = parts.body;
+      d = { path, name: n?.name ?? path.split(/[\\/]/).pop()!.replace(/\.md$/, ""), fm: parts.fm,
+            mtime: r.mtime_ns, saved: r.text, conflict: false, saving: false };
+    }
+    const tab: Tab = { doc: d, state: cur.editor.newState(body), scroll: 0 };
+    if (cur.active < 0) {
+      cur.tabs = [tab];
       display(0);
     } else if (where === "tab") {
       if (doc && !doc.conflict) await save();
       stashActive();
-      tabs.splice(active + 1, 0, tab);
-      display(active + 1);
+      cur.tabs.splice(cur.active + 1, 0, tab);
+      display(cur.active + 1);
     } else {
-      if (!(await releaseDoc(tabs[active].doc, currentText()))) return;
-      tabs[active] = tab;
-      display(active);
+      const old = cur.tabs[cur.active];
+      if (!(await releaseDoc(old.doc, currentText(), holders(old.doc).length === 1))) return;
+      cur.tabs[cur.active] = tab;
+      display(cur.active);
     }
   } catch (e) {
     fail(e);
   }
 }
 
-/** Save a note for the last time and tell the service it is closed; false
- *  if it could not be left safely. */
-async function releaseDoc(d: Doc, text: string): Promise<boolean> {
+/** Save a note for the last time and, when no other tab still has it
+ *  open (`last`), tell the service it is closed; false if it could not be
+ *  left safely. */
+async function releaseDoc(d: Doc, text: string, last = true): Promise<boolean> {
   for (let i = 0; i < 40 && d.saving; i++) await new Promise((r) => setTimeout(r, 50));
   if (d.conflict) {
+    if (!last) return true;
     // As the terminal does: never overwrite a synced edit, never drop ours.
     if (text !== d.saved) {
       const r = await svc.call<{ name: string }>("notes.conflict_copy", { path: d.path, text });
@@ -456,37 +745,39 @@ async function releaseDoc(d: Doc, text: string): Promise<boolean> {
   } else if (text !== d.saved && !(await saveDoc(d, text))) {
     return false;
   }
-  await svc.call("notes.close", { path: d.path, text }).catch(() => {});
+  if (last) await svc.call("notes.close", { path: d.path, text }).catch(() => {});
   return true;
 }
 
-/** Close tab i, saving it first. */
-async function closeTab(i: number): Promise<boolean> {
-  const t = tabs[i];
+/** Close tab i of a pane (the focused one unless given), saving it first.
+ *  A pane left with no tabs closes, leaving one document. */
+async function closeTab(i: number, p: Pane = cur): Promise<boolean> {
+  const t = p.tabs[i];
   if (!t) return true;
-  if (!(await releaseDoc(t.doc, tabText(t)))) return false;
-  const wasShown = i === active && S.view === "editor";
-  tabs.splice(i, 1);
-  if (!tabs.length) {
-    active = -1;
+  if (!(await releaseDoc(t.doc, tabText(t), holders(t.doc).length === 1))) return false;
+  const wasShown = i === p.active;
+  p.tabs.splice(i, 1);
+  if (!p.tabs.length) {
+    p.active = -1;
+    if (panes.length > 1) { removePane(p); return true; }
     syncDoc();
     if (S.view === "editor") setView("empty");
     renderList(); renderTabs(); rememberTabs();
     return true;
   }
-  if (i === active) {
-    active = Math.min(i, tabs.length - 1);
-    if (wasShown) display(active);
-    else { syncDoc(); renderTabs(); rememberTabs(); }
+  if (wasShown) {
+    const next = Math.min(i, p.tabs.length - 1);
+    if (p === cur && S.view === "editor") display(next);
+    else { showInPane(p, next); renderTabs(); rememberTabs(); }
   } else {
-    if (i < active) active--;
+    if (i < p.active) p.active--;
     renderTabs(); rememberTabs();
   }
   return true;
 }
 
 async function closeActiveTab() {
-  if (active >= 0 && S.view === "editor") { await closeTab(active); return; }
+  if (cur.active >= 0 && S.view === "editor") { await closeTab(cur.active); return; }
   // Nothing to close here: close the window, as ⌘W does in any Mac app.
   if ("__TAURI_INTERNALS__" in window) {
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
@@ -495,9 +786,9 @@ async function closeActiveTab() {
 }
 
 function cycleTab(step: number) {
-  if (tabs.length < 2 && S.view === "editor") return;
-  if (!tabs.length) return;
-  switchTab(((active + step) % tabs.length + tabs.length) % tabs.length);
+  const n = cur.tabs.length;
+  if (!n || (n < 2 && S.view === "editor")) return;
+  switchTab(((cur.active + step) % n + n) % n);
 }
 
 /** Leave the shown note before showing something else in its place. */
@@ -536,31 +827,134 @@ async function saveDoc(d: Doc, text: string, force = false): Promise<boolean> {
   }
 }
 
-// ── The tab strip ────────────────────────────────────────────────────────
+// ── The tab strips ───────────────────────────────────────────────────────
+
+let dragEnded = 0;      // when a tab drag last ended: its click is not a click
 
 function renderTabs() {
-  $tabs.innerHTML = "";
-  $tabs.hidden = !tabs.length;
-  tabs.forEach((t, i) => {
-    const on = i === active && S.view === "editor";
+  for (const p of panes) renderPaneTabs(p);
+}
+
+function renderPaneTabs(p: Pane) {
+  const $t = p.$tabs;
+  $t.innerHTML = "";
+  $t.hidden = !p.tabs.length;
+  p.tabs.forEach((t, i) => {
+    const on = i === p.active && S.view === "editor";
     const close = el("span", { class: "tab-close", role: "button", "aria-label": `Close ${t.doc.name}`,
       title: `Close (${MOD}W)` }, icon("close", 12));
-    close.addEventListener("click", (e) => { e.stopPropagation(); closeTab(i); });
+    close.addEventListener("click", (e) => { e.stopPropagation(); focusPane(p); closeTab(i, p); });
     const tab = el("button", { class: "tab" + (on ? " on" : ""), title: t.doc.name,
       "aria-pressed": on ? "true" : "false",
-      onClick: () => switchTab(i),
-      onAuxclick: (e: MouseEvent) => { if (e.button === 1) { e.preventDefault(); closeTab(i); } },
+      onClick: () => { if (Date.now() - dragEnded < 300) return; focusPane(p); switchTab(i); },
+      onAuxclick: (e: MouseEvent) => { if (e.button === 1) { e.preventDefault(); closeTab(i, p); } },
+      onContextmenu: (e: MouseEvent) => tabMenu(p, i, e),
     }, el("span", { class: "tab-name", text: tabLabel(t) }), close);
-    $tabs.append(tab);
+    tab.addEventListener("pointerdown", (e: PointerEvent) => dragTab(p, i, tab, e));
+    $t.append(tab);
   });
-  $tabs.append(el("button", { class: "icon-btn plain tab-new", "aria-label": "Open a note in a new tab",
-    title: `Open in a new tab (${MOD}T)`, onClick: quickOpen }, icon("plus", 14)));
-  $tabs.querySelector(".tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  $t.append(el("button", { class: "icon-btn plain tab-new", "aria-label": "Open a note in a new tab",
+    title: `Open in a new tab (${MOD}T)`, onClick: () => { focusPane(p); quickOpen(); } }, icon("plus", 14)));
+  $t.querySelector(".tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 function tabLabel(t: Tab): string {
   const n = S.notes.find((x) => x.path === t.doc.path);
   return (S.sidebarLabel === "title" && n?.title) || t.doc.name.split("/").pop()!;
+}
+
+/** Right-click on a tab. */
+async function tabMenu(p: Pane, i: number, e: MouseEvent) {
+  e.preventDefault();
+  focusPane(p);
+  if (i !== p.active) await switchTab(i);
+  const path = p.tabs[i]?.doc.path;
+  if (!path) return;
+  const split = panes.length > 1;
+  await popupMenu([
+    { label: "Split Right", run: () => splitView("row") },
+    { label: "Split Down", run: () => splitView("column") },
+    ...(split ? [{ label: "Move to Other Side", run: () => moveTab(p, p.tabs.findIndex((t) => t.doc.path === path), otherPane(p)!) }] : []),
+    "-",
+    ...("__TAURI_INTERNALS__" in window ? [{ label: "Open in New Window", run: () => newWindow(path) }] : []),
+    { label: "Close Tab", run: () => closeTab(p.tabs.findIndex((t) => t.doc.path === path), p) },
+  ], e);
+}
+
+/** Drag a tab: to another pane's tab strip or middle to move it there, or
+ *  to an edge of the editor to split there. A press that doesn't move is
+ *  a click. */
+function dragTab(from: Pane, i: number, tab: HTMLElement, down: PointerEvent) {
+  if (down.button !== 0 || (down.target as Element).closest(".tab-close")) return;
+  const t = from.tabs[i];
+  let ghost: HTMLElement | null = null, zone: HTMLElement | null = null;
+  type Drop = { pane: Pane; edge: "left" | "right" | "top" | "bottom" | null } | null;
+  let drop: Drop = null;
+  const target = (x: number, y: number): Drop => {
+    for (const q of panes) {
+      const r = q.root.getBoundingClientRect();
+      if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+      const strip = q.$tabs.getBoundingClientRect();
+      const onStrip = !q.$tabs.hidden && y >= strip.top && y <= strip.bottom && x >= strip.left && x <= strip.right;
+      if (panes.length > 1 || onStrip) return q === from ? null : { pane: q, edge: null };
+      // One document: an edge splits it.
+      const fx = (x - r.left) / r.width, fy = (y - r.top) / r.height;
+      const edge = fx < 0.25 ? "left" : fx > 0.75 ? "right" : fy < 0.25 ? "top" : fy > 0.75 ? "bottom" : null;
+      return edge ? { pane: q, edge } : null;
+    }
+    // Over the toolbar's strip, with one document: nothing to do.
+    return null;
+  };
+  const showZone = (d: Drop) => {
+    if (!d) { zone?.remove(); zone = null; return; }
+    const r = d.pane.root.getBoundingClientRect();
+    let { left, top, width, height } = r;
+    if (d.edge === "left" || d.edge === "right") { width /= 2; if (d.edge === "right") left += width; }
+    if (d.edge === "top" || d.edge === "bottom") { height /= 2; if (d.edge === "bottom") top += height; }
+    if (!zone) { zone = el("div", { class: "drop-zone" }); document.body.append(zone); }
+    Object.assign(zone.style, { left: `${left + 6}px`, top: `${top + 6}px`, width: `${width - 12}px`, height: `${height - 12}px` });
+  };
+  const move = (e: PointerEvent) => {
+    if (!ghost) {
+      if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 6) return;
+      ghost = el("div", { class: "tab-ghost", text: tabLabel(t) });
+      document.body.append(ghost);
+      document.body.classList.add("dragging-tab");
+    }
+    ghost.style.left = `${e.clientX + 12}px`;
+    ghost.style.top = `${e.clientY + 8}px`;
+    drop = target(e.clientX, e.clientY);
+    showZone(drop);
+  };
+  const end = async () => {
+    tab.removeEventListener("pointermove", move);
+    tab.removeEventListener("pointerup", end);
+    tab.removeEventListener("lostpointercapture", end);
+    if (!ghost) return;
+    ghost.remove(); zone?.remove();
+    document.body.classList.remove("dragging-tab");
+    dragEnded = Date.now();
+    const d = drop;
+    if (!d) return;
+    const at = from.tabs.indexOf(t);
+    if (at < 0) return;
+    if (d.edge === null) { await moveTab(from, at, d.pane); return; }
+    // Split the one document at that edge.
+    splitDir = d.edge === "left" || d.edge === "right" ? "row" : "column";
+    const p = makePane();
+    if (d.edge === "left" || d.edge === "top") panes.unshift(p); else panes.push(p);
+    $panes.prepend(panes[0].root);
+    layoutPanes();
+    if (from.tabs.length > 1) { await moveTab(from, at, p); return; }
+    // Its only tab: the note shows on both sides.
+    cur = p;
+    await openNote(t.doc.path, "tab");
+    paneFocused();
+  };
+  tab.setPointerCapture(down.pointerId);
+  tab.addEventListener("pointermove", move);
+  tab.addEventListener("pointerup", end);
+  tab.addEventListener("lostpointercapture", end);
 }
 
 /** Pick a note to open in a new tab. */
@@ -576,25 +970,52 @@ function quickOpen() {
   });
 }
 
-// Each window remembers its tabs, and reopens them next time.
+// Each window remembers its tabs and how its panes were arranged, and
+// reopens them next time.
 function rememberTabs() {
-  localStorage.setItem(`folio.tabs.${windowLabel}`,
-    JSON.stringify({ paths: tabs.map((t) => t.doc.path), active }));
+  localStorage.setItem(`folio.tabs.${windowLabel}`, JSON.stringify({
+    panes: panes.map((p) => ({ paths: p.tabs.map((t) => t.doc.path), active: p.active })),
+    focused: Math.max(0, panes.indexOf(cur)), dir: splitDir, ratio: splitRatio,
+  }));
 }
 
+type SavedPane = { paths?: string[]; active?: number };
 async function restoreTabs() {
-  let saved: { paths?: string[]; active?: number } = {};
+  let saved: SavedPane & { panes?: SavedPane[]; focused?: number; dir?: string; ratio?: number } = {};
   try { saved = JSON.parse(localStorage.getItem(`folio.tabs.${windowLabel}`) || "{}"); } catch { /* none */ }
-  const paths = (saved.paths ?? []).filter((p) => S.notes.some((n) => n.path === p));
-  for (const p of paths) {
-    try {
-      const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path: p });
-      const { fm, body } = split(r.text);
-      tabs.push({ doc: { path: p, name: noteName(p), fm, mtime: r.mtime_ns, saved: r.text,
-        conflict: false, saving: false }, state: editor.newState(body), scroll: 0 });
-    } catch { /* gone since */ }
+  // Before panes, a window remembered one list of tabs.
+  const list: SavedPane[] = (saved.panes ?? [saved]).slice(0, 2);
+  splitDir = saved.dir === "column" ? "column" : "row";
+  splitRatio = typeof saved.ratio === "number" ? Math.min(0.8, Math.max(0.2, saved.ratio)) : 0.5;
+  const loaded: { pane: Pane; active: number }[] = [];
+  for (const sp of list) {
+    const p = loaded.length === 0 ? panes[0] : makePane();
+    const paths = (sp.paths ?? []).filter((x) => S.notes.some((n) => n.path === x));
+    for (const path of paths) {
+      try {
+        const other = holders(path)[0];
+        if (other) {
+          p.tabs.push({ doc: other.doc, state: p.editor.newState(split(tabText(other)).body), scroll: 0 });
+          continue;
+        }
+        const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path });
+        const { fm, body } = split(r.text);
+        p.tabs.push({ doc: { path, name: noteName(path), fm, mtime: r.mtime_ns, saved: r.text,
+          conflict: false, saving: false }, state: p.editor.newState(body), scroll: 0 });
+      } catch { /* gone since */ }
+    }
+    if (!p.tabs.length) { if (p !== panes[0]) p.editor.view.destroy(); continue; }
+    if (p !== panes[0]) panes.push(p);
+    loaded.push({ pane: p, active: Math.min(Math.max(0, sp.active ?? 0), p.tabs.length - 1) });
   }
-  if (tabs.length) display(Math.min(Math.max(0, saved.active ?? 0), tabs.length - 1));
+  if (!loaded.length) return;
+  // A remembered second pane whose first went missing becomes the only one.
+  if (loaded[0].pane !== panes[0]) { panes[0].editor.view.destroy(); panes[0].root.remove(); panes.shift(); }
+  layoutPanes();
+  for (const { pane, active } of loaded) showInPane(pane, active);
+  cur = loaded[Math.min(saved.focused ?? 0, loaded.length - 1)].pane;
+  paneFocused();
+  display(cur.active);
 }
 
 function renderBanner() {
@@ -618,7 +1039,11 @@ async function reloadFromDisk() {
   const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path: doc.path });
   const { fm, body } = split(r.text);
   Object.assign(doc, { fm, mtime: r.mtime_ns, saved: r.text, conflict: false });
-  editor.setText(body);
+  for (const t of holders(doc)) {
+    const p = paneOf(t);
+    if (t.state !== null) t.state = p!.editor.newState(body);
+    else p?.editor.setText(body);
+  }
   renderDetails(); renderBanner(); updateCounts(); refreshList(); scheduleSpelling(0);
 }
 
@@ -627,7 +1052,25 @@ let countTimer = 0;
 // or a crash loses at most that moment. The autosave interval stays as a
 // backstop; an autosave setting of 0 turns both off, as on the deck.
 let saveTimer = 0;
-function onEdit() {
+function onEdit(view?: EditorView, u?: ViewUpdate) {
+  if (view && u) {
+    const p = panes.find((q) => q.editor.view === view);
+    if (isFromOtherPane(u)) { if (p === cur) renderStatus(); return; }
+    const d = p && shownDoc(p);
+    if (d) {
+      for (const t of holders(d)) {
+        const q = paneOf(t);
+        if (!q || q === p) continue;
+        if (t.state === null) q.editor.applyRemote(u.changes);
+        else t.state = withChanges(t.state, u.changes);
+      }
+    }
+    if (p !== cur) return;
+  } else {
+    // The frontmatter changed (Document details): redraw the other pane's
+    // form if it shows this note.
+    for (const q of panes) if (q !== cur && shownDoc(q) === doc) drawDetails(q.$details);
+  }
   clearTimeout(saveTimer);
   if (S.autosaveSecs > 0) saveTimer = window.setTimeout(() => { if (doc && !doc.conflict) save(); }, 1000);
   renderStatus();
@@ -645,8 +1088,8 @@ function scheduleSpelling(delay = 1200) {
   if (spellingOff || !doc || !S.spellUnderline) return;
   spellTimer = window.setTimeout(async () => {
     try {
-      const r = await svc.call<{ misspelled: string[] }>("spell.check", { text: editor.getText(), lang: S.spellLang });
-      editor.setMisspelled(r.misspelled);
+      const r = await svc.call<{ misspelled: string[] }>("spell.check", { text: cur.editor.getText(), lang: S.spellLang });
+      cur.editor.setMisspelled(r.misspelled);
     } catch {
       spellingOff = true;        // no aspell here: no underlines, no retries
     }
@@ -667,7 +1110,7 @@ function cycleCount() {
 async function updateCounts() {
   if (!doc) return;
   try {
-    const r = await svc.call<{ words: number; paragraphs: number }>("counts", { text: editor.getText() });
+    const r = await svc.call<{ words: number; paragraphs: number }>("counts", { text: cur.editor.getText() });
     words = r.words;
     paragraphs = r.paragraphs;
     renderStatus();
@@ -675,14 +1118,14 @@ async function updateCounts() {
 }
 
 function applyEdit(newText: string, cursor: number) {
-  editor.applyEdit(newText, cursor);
+  cur.editor.applyEdit(newText, cursor);
 }
 
 async function editCommand(method: string) {
-  const { from, to } = editor.selection();
+  const { from, to } = cur.editor.selection();
   const sel = from !== to ? [from, to] : null;
   const r = await svc.call<{ text: string; cursor: number }>(method,
-    { text: editor.getText(), cursor: to, ...(method !== "edit.footnote" ? { selection: sel } : {}) });
+    { text: cur.editor.getText(), cursor: to, ...(method !== "edit.footnote" ? { selection: sel } : {}) });
   applyEdit(r.text, r.cursor);
 }
 
@@ -694,10 +1137,12 @@ let detailsCite: { csl: string | null; bibliography: string | null } = { csl: nu
 let detailsNotes = "";
 let citeStyles: { styles: { file: string; label: string }[]; defaults: Record<string, string>; bib: string | null } | null = null;
 
-async function renderDetails() {
+async function renderDetails(draw = true) {
   if (!doc) return;
+  const d = doc;
   const r = await svc.call<{ fields: Fields; extra: string[]; citation: typeof detailsCite; notes: string }>(
     "frontmatter.get", { text: currentText() });
+  if (d !== doc) return;               // another note came to the front meanwhile
   detailsFields = r.fields;
   detailsExtra = r.extra;
   detailsCite = r.citation;
@@ -705,7 +1150,7 @@ async function renderDetails() {
   if (S.citations) {
     citeStyles = await svc.call<NonNullable<typeof citeStyles>>("citations.styles").catch(() => null);
   }
-  drawDetails();
+  if (draw) drawDetails();
 }
 
 const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
@@ -773,8 +1218,8 @@ function summary(): string {
   return doc?.fm ? `${style}, ${spacing}` : "None yet";
 }
 
-function drawDetails() {
-  $details.innerHTML = "";
+function drawDetails(target: HTMLElement = cur.$details) {
+  target.innerHTML = "";
   const head = el("div", { class: "details-head" },
     el("button", { class: "disclose", "aria-expanded": String(S.detailsOpen),
       onClick: () => { S.detailsOpen = !S.detailsOpen; drawDetails(); } },
@@ -787,7 +1232,7 @@ function drawDetails() {
     }
     head.append(seg);
   }
-  $details.append(head);
+  target.append(head);
   if (!S.detailsOpen) return;
   if (S.detailsMode === "yaml") {
     const ta = el("textarea", { class: "yaml", spellcheck: "false", "aria-label": "Frontmatter",
@@ -800,7 +1245,7 @@ function drawDetails() {
       },
       onChange: () => renderDetails() });
     ta.value = doc!.fm || "---\n---\n";
-    $details.append(el("div", { class: "details-body" }, ta,
+    target.append(el("div", { class: "details-body" }, ta,
       el("p", { class: "muted small", text: "Saved at the top of the note, exactly as the deck shows it." })));
     return;
   }
@@ -842,7 +1287,7 @@ function drawDetails() {
       el("span", { text: `${extra.length} more field${extra.length === 1 ? "" : "s"} in this note’s frontmatter: ${extra.join(", ")}` }),
       el("button", { class: "link", text: "Show in YAML", onClick: () => { S.detailsMode = "yaml"; drawDetails(); } })));
   }
-  $details.append(grid);
+  target.append(grid);
 }
 
 let fieldTimer = 0;
@@ -858,7 +1303,10 @@ function setField(key: string, value: string, redraw = false) {
     const r = await svc.call<{ text: string }>("frontmatter.set", { text: currentText(), fields: updates });
     doc.fm = split(r.text).fm;
     onEdit();
-    if (redraw) drawDetails(); else document.querySelector(".details-head .muted")!.textContent = summary();
+    if (redraw) drawDetails(); else {
+      const m = cur.$details.querySelector(".details-head .muted");
+      if (m) m.textContent = summary();
+    }
   }, redraw ? 0 : 250);
   if (redraw) drawDetails();
 }
@@ -883,7 +1331,7 @@ function renderStatus() {
 function renderCrumb() {
   // The tabs name the notes; the crumb names anything else on show.
   $crumb.textContent = S.view === "exports" ? "Exports" : "";
-  if ($tabs) renderTabs();
+  if (panes.length) renderTabs();
 }
 
 // ── Side panels: outline, history, spelling ──────────────────────────────
@@ -912,7 +1360,7 @@ async function renderPanel() {
 }
 
 function goToLine(line: number) {
-  editor.goToLine(line);
+  cur.editor.goToLine(line);
 }
 
 type Version = { version: string; when: string; label: string; words: number; same_as_text: boolean };
@@ -990,13 +1438,13 @@ async function renderSpelling() {
   $panel.append(panelHead("Spelling"));
   let r: { misspelled: string[]; suggestions: Record<string, string[]> };
   try {
-    r = await svc.call("spell.check", { text: editor.getText(), lang: S.spellLang });
+    r = await svc.call("spell.check", { text: cur.editor.getText(), lang: S.spellLang });
   } catch (e) {
     $panel.append(el("p", { class: "muted", text: e instanceof Error ? e.message : String(e) }));
     return;
   }
-  editor.setMisspelled(S.spellUnderline ? r.misspelled : []);
-  const text = editor.getText();
+  cur.editor.setMisspelled(S.spellUnderline ? r.misspelled : []);
+  const text = cur.editor.getText();
   // In the order they appear, as the terminal's spell check goes.
   const found = r.misspelled
     .map((word) => ({ word, at: [...text.matchAll(wordPattern(word))].map((m) => m.index!) }))
@@ -1014,12 +1462,12 @@ async function renderSpelling() {
       text: at.length > 1 ? `1 of ${at.length}` : "Show" });
     const jump = el("button", { class: "spell-word",
       title: at.length > 1 ? "Show the next place it appears" : "Show in the note", onClick: () => {
-      const here = [...editor.getText().matchAll(wordPattern(word))].map((m) => m.index!);
+      const here = [...cur.editor.getText().matchAll(wordPattern(word))].map((m) => m.index!);
       if (!here.length) return;
       const i = next % here.length;
       next++;
-      editor.select(here[i], here[i] + word.length);
-      editor.focus();
+      cur.editor.select(here[i], here[i] + word.length);
+      cur.editor.focus();
       if (here.length > 1) where.textContent = `${i + 1} of ${here.length}`;
     } }, el("span", { class: "spell-text", text: word }), where, icon("chevron", 13));
     const box = el("div", { class: "spell" },
@@ -1032,7 +1480,7 @@ async function renderSpelling() {
         ? el("div", { class: "spell-sugg" },
             el("span", { class: "spell-label", text: "Replace with" }),
             ...sugg.slice(0, 5).map((s) => el("button", { class: "chip", text: s, onClick: () => {
-              applyEdit(editor.getText().replace(wordPattern(word), s), editor.selection().to);
+              applyEdit(cur.editor.getText().replace(wordPattern(word), s), cur.editor.selection().to);
               renderSpelling();
             } })))
         : el("div", { class: "spell-label", text: "No suggestions" }));
@@ -1054,13 +1502,13 @@ function openFind() {
   const show = () => {
     status.textContent = !q.value ? "" : matches.length ? `${at + 1} of ${matches.length}` : "No matches";
     if (at >= 0) {
-      editor.select(matches[at], matches[at] + q.value.length);
+      cur.editor.select(matches[at], matches[at] + q.value.length);
       q.focus();
     }
   };
   const search = async () => {
-    matches = q.value ? await svc.call<number[]>("find", { text: editor.getText(), query: q.value }) : [];
-    at = matches.length ? Math.max(0, matches.findIndex((m) => m >= editor.selection().from)) : -1;
+    matches = q.value ? await svc.call<number[]>("find", { text: cur.editor.getText(), query: q.value }) : [];
+    at = matches.length ? Math.max(0, matches.findIndex((m) => m >= cur.editor.selection().from)) : -1;
     show();
   };
   const step = (d: number) => { if (matches.length) { at = (at + d + matches.length) % matches.length; show(); } };
@@ -1071,15 +1519,15 @@ function openFind() {
     el("button", { class: "btn quiet small", text: "Replace all", onClick: async () => {
       if (!q.value) return;
       const r = await svc.call<{ text: string; count: number }>("replace.all",
-        { text: editor.getText(), query: q.value, replacement: rep.value });
-      applyEdit(r.text, editor.selection().to);
+        { text: cur.editor.getText(), query: q.value, replacement: rep.value });
+      applyEdit(r.text, cur.editor.selection().to);
       toast(`Replaced ${r.count} occurrence${r.count === 1 ? "" : "s"}.`);
       search();
     } }),
     el("button", { class: "icon-btn plain", "aria-label": "Close find", onClick: closeFind }, icon("close", 14)));
   q.focus();
 }
-function closeFind() { $findBar.hidden = true; editor.focus(); }
+function closeFind() { $findBar.hidden = true; cur.editor.focus(); }
 
 // ── Overlays: palette, dialogs ───────────────────────────────────────────
 
@@ -1110,7 +1558,7 @@ function overlay(content: HTMLElement, opts: { top?: boolean; modal?: boolean } 
     if (layers.length) { show(layers[layers.length - 1]); return; }
     o.hidden = true;
     o.replaceChildren();
-    if (S.view === "editor") editor.focus();
+    if (S.view === "editor") cur.editor.focus();
   };
   const closeTop = () => { const t = layers[layers.length - 1]; if (t && !t.modal) closers.get(t)?.(); };
   closers.set(layer, close);
@@ -1132,7 +1580,7 @@ function commands(): Command[] {
     { id: "find", label: "Find and replace", run: openFind },
     { id: "citation", label: "Insert citation", run: insertCitation, when: () => S.citations },
     { id: "footnote", label: "Insert footnote", run: () => editCommand("edit.footnote").catch(fail) },
-    { id: "table", label: "Insert table", run: () => editor.insertTable() },
+    { id: "table", label: "Insert table", run: () => cur.editor.insertTable() },
     { id: "spell", label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); } },
     { id: "history", label: "Version history", run: () => { S.panel = ""; togglePanel("history"); } },
     { id: "outline", label: "Outline", run: openOutline },
@@ -1142,7 +1590,13 @@ function commands(): Command[] {
 /** Actions that are not about the note -- so not in the palette -- but
  *  still have a hotkey Settings can change. */
 function appActions(): Command[] {
-  return [{ id: "sidebar", label: "Show or hide sidebar", run: () => toggleSidebar() }];
+  return [
+    { id: "sidebar", label: "Show or hide sidebar", run: () => toggleSidebar() },
+    { id: "split-right", label: "Split right", run: () => splitView("row") },
+    { id: "split-down", label: "Split down", run: () => splitView("column") },
+    { id: "unsplit", label: "One document", run: unsplit },
+    { id: "focus-other", label: "Focus the other side", run: focusOtherPane },
+  ];
 }
 /** Everything a hotkey can be set for: the palette's commands, then these. */
 function bindables(): Command[] { return [...commands(), ...appActions()]; }
@@ -1181,8 +1635,10 @@ async function newWindow(note?: string) {
   if (!("__TAURI_INTERNALS__" in window)) return;
   if (note) {
     // A note moves to the new window rather than being open in two.
-    const i = tabs.findIndex((t) => t.doc.path === note);
-    if (i >= 0 && !(await closeTab(i))) return;
+    for (const t of holders(note)) {
+      const p = paneOf(t);
+      if (p && !(await closeTab(p.tabs.indexOf(t), p))) return;
+    }
   }
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("window_new", { note: note ?? null }).catch(fail);
@@ -1197,8 +1653,8 @@ async function closeWindow() {
 /** Undo or redo in whatever has focus: the editor's own history, or a
  *  field's. (The menu's Undo would otherwise reach only the webview's.) */
 function undoRedo(redo: boolean) {
-  if (editor.view.hasFocus) {
-    import("@codemirror/commands").then((c) => (redo ? c.redo : c.undo)(editor.view));
+  if (cur.editor.view.hasFocus) {
+    import("@codemirror/commands").then((c) => (redo ? c.redo : c.undo)(cur.editor.view));
   } else document.execCommand(redo ? "redo" : "undo");
 }
 
@@ -1210,7 +1666,7 @@ function runMenu(id: string) {
   const needsNote = (f: (path: string) => unknown) => () => {
     if (doc && S.view === "editor") f(doc.path); else toast("Open a note first.");
   };
-  const inEditor = (f: () => unknown) => () => { if (editor.view.hasFocus) f(); };
+  const inEditor = (f: () => unknown) => () => { if (cur.editor.view.hasFocus) f(); };
   const actions: Record<string, () => unknown> = {
     settings: openSettings,
     "new-note": newNote,
@@ -1223,13 +1679,17 @@ function runMenu(id: string) {
     duplicate: needsNote(duplicateNote),
     reveal: needsNote((path) => svc.call("files.reveal", { path })),
     trash: needsNote(trashNote),
-    bold: inEditor(() => editor.formatInCell("bold") || editCommand("edit.bold").catch(fail)),
-    italic: inEditor(() => editor.formatInCell("italic") || editCommand("edit.italic").catch(fail)),
+    bold: inEditor(() => cur.editor.formatInCell("bold") || editCommand("edit.bold").catch(fail)),
+    italic: inEditor(() => cur.editor.formatInCell("italic") || editCommand("edit.italic").catch(fail)),
     sidebar: () => toggleSidebar(),
     palette: openPalette,
-    "fold-all": () => editor.foldHeadings(true),
-    "unfold-all": () => editor.foldHeadings(false),
+    "fold-all": () => cur.editor.foldHeadings(true),
+    "unfold-all": () => cur.editor.foldHeadings(false),
     "next-tab": () => cycleTab(1),
+    "split-right": () => splitView("row"),
+    "split-down": () => splitView("column"),
+    unsplit,
+    "focus-other": focusOtherPane,
     "prev-tab": () => cycleTab(-1),
     help: () => import("@tauri-apps/plugin-opener")
       .then((o) => o.openUrl("https://github.com/charleskcisco/folio-software")).catch(fail),
@@ -1361,7 +1821,7 @@ function openPalette() {
 
 async function openOutline() {
   if (!doc) return;
-  const heads = await svc.call<{ line: number; level: number; title: string }[]>("outline", { text: editor.getText() });
+  const heads = await svc.call<{ line: number; level: number; title: string }[]>("outline", { text: cur.editor.getText() });
   picker({
     label: "Outline", placeholder: "Go to heading", empty: "No headings yet.",
     items: heads.map((h) => ({ label: h.title, indent: h.level - 1, run: () => goToLine(h.line) })),
@@ -1415,7 +1875,7 @@ async function renameNote(path: string) {
   const old = noteName(path);
   const name = await prompt("Rename note", "Name", old, "Rename");
   if (!name || name === old) return;
-  const open = tabs.find((t) => t.doc.path === path);
+  const open = holders(path)[0];
   if (open && !(await saveDoc(open.doc, tabText(open)))) return;
   try {
     const n = await svc.call<Note>("notes.rename", { path, name });
@@ -1429,7 +1889,7 @@ async function renameNote(path: string) {
 }
 
 async function duplicateNote(path: string) {
-  const open = tabs.find((t) => t.doc.path === path);
+  const open = holders(path)[0];
   if (open) await saveDoc(open.doc, tabText(open));
   try {
     const r = await svc.call<{ name: string }>("notes.duplicate", { path });
@@ -1445,8 +1905,10 @@ async function pinNote(path: string, pinned: boolean) {
 
 async function trashNote(path: string) {
   const name = noteName(path);
-  const open = tabs.findIndex((t) => t.doc.path === path);
-  if (open >= 0 && !(await closeTab(open))) return;
+  for (const t of holders(path)) {
+    const p = paneOf(t);
+    if (p && !(await closeTab(p.tabs.indexOf(t), p))) return;
+  }
   try {
     await svc.call("notes.trash", { path });
     toast(`Moved “${name}” to the trash.`);
@@ -1532,15 +1994,15 @@ async function insertCitation() {
   const entries = [...r.entries].sort((a, b) =>
     (order.get(a.key) ?? 1e9) - (order.get(b.key) ?? 1e9));       // recent first; stable otherwise
   const note = (text: string) => {
-    const { to } = editor.selection();
-    editor.insert(inInlineNote(editor.getText(), to) ? text : `^[${text}]`);
+    const { to } = cur.editor.selection();
+    cur.editor.insert(inInlineNote(cur.editor.getText(), to) ? text : `^[${text}]`);
   };
   const use = (b: BibItem, text: string) => {
     if (text === "note") note(b.note);
     else if (text === "short") note(b.short);
-    else if (text === "bib") editor.insert(b.bib);
+    else if (text === "bib") cur.editor.insert(b.bib);
     else {
-      editor.insert(`@${b.key}`);
+      cur.editor.insert(`@${b.key}`);
       // A bare citekey needs bibliography: for an export to resolve it;
       // a note without one gets the .bib chosen in Settings.
       svc.call<{ citation: { bibliography: string | null } }>("frontmatter.get", { text: currentText() })
@@ -1706,10 +2168,10 @@ function onKey(e: KeyboardEvent) {
   }
   if (mod && !e.altKey && !(isMac && e.ctrlKey)) {
     // ⌘1-⌘8 pick a tab; ⌘9 the last, as in a browser.
-    if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey && tabs.length) {
+    if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey && cur.tabs.length) {
       e.preventDefault();
       const n = Number(e.code.slice(5));
-      switchTab(n === 9 ? tabs.length - 1 : Math.min(n, tabs.length) - 1);
+      switchTab(n === 9 ? cur.tabs.length - 1 : Math.min(n, cur.tabs.length) - 1);
       return;
     }
     if (e.shiftKey && (e.code === "BracketRight" || e.code === "BracketLeft")) {
@@ -2045,7 +2507,7 @@ async function openSettings() {
       [[true, "On"], [false, "Off"]], S.spellUnderline, (on) => {
         S.spellUnderline = on;
         setSetting("spell_underline", on);
-        if (on) { spellingOff = false; scheduleSpelling(0); } else editor.setMisspelled([]);
+        if (on) { spellingOff = false; scheduleSpelling(0); } else cur.editor.setMisspelled([]);
       })),
     settingRow("Spelling language", lang),
     el("h3", { text: "Exporting" }),
@@ -2065,7 +2527,7 @@ async function openSettings() {
  *  throws, and gives up after a few seconds so closing can't hang. */
 async function flush() {
   const attempt = (async () => {
-    for (const t of tabs) {
+    for (const t of panes.flatMap((p) => p.tabs)) {
       const d = t.doc, text = tabText(t);
       for (let i = 0; i < 40 && d.saving; i++) await new Promise((r) => setTimeout(r, 50));
       if (!d.conflict) await saveDoc(d, text);
@@ -2137,7 +2599,7 @@ export async function start() {
   window.addEventListener("focus", () => {
     const active = document.activeElement;
     if ((!active || active === document.body) && S.view === "editor"
-        && document.getElementById("overlay")!.hidden) editor.focus();
+        && document.getElementById("overlay")!.hidden) cur.editor.focus();
   });
   window.addEventListener("keydown", onKey);
   await refreshList();

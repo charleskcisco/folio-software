@@ -112,7 +112,56 @@ body.resizing { cursor: col-resize; user-select: none; }
 body.no-sidebar.mac .toolbar { padding-left: 84px; }
 .toolbar { display: flex; align-items: center; gap: 10px; padding: 10px 18px; min-height: 30px; border-bottom: 1px solid var(--line); }
 .crumb { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tabs:not([hidden]) + .crumb:empty { flex: 0; }
+.tab-slot { display: contents; }
+.tab-slot:has(> .tabs:not([hidden])) + .crumb:empty { flex: 0; }
+/* The sidebar button sits in the sidebar; in the toolbar only while the
+   sidebar is hidden, to bring it back. */
+.brand-btns { display: inline-flex; align-items: center; gap: 2px; }
+.toolbar .show-sidebar { display: none; }
+body.no-sidebar .toolbar .show-sidebar { display: inline-flex; }
+
+/* Panes: one document, or two side by side or one above the other. */
+.panes { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.panes.column { flex-direction: column; }
+.pane { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.pane > .doc { flex: 1; min-height: 0; }
+.pane-head { display: none; }
+.panes.split .pane-head {
+  display: flex; align-items: center; min-height: 30px; padding: 5px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.panes.split .pane-head .tabs { flex: 1; }
+/* The side commands act on is the one in focus; the other's tab dims. */
+.panes.split .pane:not(.focused) .tab.on { background: transparent; color: var(--muted); }
+.pane-divider { flex: none; width: 1px; background: var(--line); position: relative; cursor: col-resize; touch-action: none; }
+.panes.column .pane-divider { width: auto; height: 1px; cursor: row-resize; }
+.pane-divider::before { content: ""; position: absolute; inset: 0 -4px; z-index: 3; }
+.panes.column .pane-divider::before { inset: -4px 0; }
+.pane-divider:hover, body.resizing-panes .pane-divider { background: var(--accent); }
+body.resizing-rows { cursor: row-resize; user-select: none; }
+.drop-zone {
+  position: fixed; z-index: 50; pointer-events: none; border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); border: 2px solid var(--accent);
+}
+.tab-ghost {
+  position: fixed; z-index: 60; pointer-events: none; padding: 4px 10px; border-radius: 6px;
+  background: var(--panel); border: 1px solid var(--line); color: var(--fg); font-size: 12.5px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+}
+body.dragging-tab, body.dragging-tab * { cursor: grabbing !important; user-select: none; }
+.arrange-pop {
+  position: fixed; z-index: 40; padding: 8px; border-radius: 11px;
+  background: var(--panel); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+.arrange-pop h4 { margin: 2px 6px 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.arrange-pop .tiles { display: flex; gap: 4px; }
+.arrange-pop button {
+  width: 46px; height: 38px; border: 0; border-radius: 7px; background: transparent; color: var(--fg);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.arrange-pop button:hover:not(:disabled) { background: var(--sel); }
+.arrange-pop button[aria-pressed="true"] { color: var(--accent); }
+.arrange-pop button:disabled { opacity: 0.3; cursor: default; }
 /* Tabs: one per open note, in the toolbar. */
 .tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
