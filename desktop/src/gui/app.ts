@@ -2275,16 +2275,20 @@ function updateRow(): HTMLElement {
 
 // ── Zoom: ⌘+ / ⌘- / ⌘0, the whole window, as in a browser ─────────────────
 const ZOOMS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+// What "100%" means: the page drawn at 90% of its CSS size, which reads
+// better on a laptop than the full size did.
+const BASE_ZOOM = 0.9;
 let zoom = Number(localStorage.getItem("folio.zoom")) || 1;
 async function applyZoom(z: number) {
   zoom = Math.min(2, Math.max(0.67, z));
   if (zoom === 1) localStorage.removeItem("folio.zoom"); else localStorage.setItem("folio.zoom", String(zoom));
-  document.documentElement.style.setProperty("--zoom", String(zoom));
+  const actual = zoom * BASE_ZOOM;
+  document.documentElement.style.setProperty("--zoom", String(actual));
   if ("__TAURI_INTERNALS__" in window) {
     const { getCurrentWebview } = await import("@tauri-apps/api/webview");
-    await getCurrentWebview().setZoom(zoom).catch(fail);
+    await getCurrentWebview().setZoom(actual).catch(fail);
   } else {
-    (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = String(zoom);
+    (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = String(actual);
   }
 }
 function stepZoom(dir: 1 | -1 | 0) {
@@ -2718,7 +2722,7 @@ export async function start() {
     windowLabel = getCurrentWindow().label;
   }
   buildLayout();
-  if (zoom !== 1) applyZoom(zoom);
+  applyZoom(zoom);
   toggleSidebar(localStorage.getItem("folio.sidebar") !== "hidden");
   setSidebarWidth(Number(localStorage.getItem("folio.sidebarWidth")) || SIDEBAR_W.normal);
   setView("empty");
