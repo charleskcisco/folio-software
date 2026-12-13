@@ -64,8 +64,8 @@ input, textarea { font: inherit; color: inherit; }
   background: var(--side); border-right: 1px solid var(--line);
   padding: 0 12px 12px; box-sizing: border-box;
 }
-.drag { height: 28px; flex: none; }            /* the macOS traffic lights */
-.brand { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; }
+/* The same height as the toolbar beside it, so the two rows line up. */
+.brand { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; height: 51px; flex: none; }
 .wordmark { font: 600 21px var(--display); }
 .icon-btn {
   width: 30px; height: 30px; border-radius: 7px; border: 1px solid var(--line);
@@ -108,8 +108,6 @@ body.no-sidebar .sidebar { display: none; }
 }
 .resizer:hover, body.resizing .resizer { background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px); }
 body.resizing { cursor: col-resize; user-select: none; }
-/* With the sidebar gone, the toolbar makes room for the macOS window buttons. */
-body.no-sidebar.mac .toolbar { padding-left: 84px; }
 .toolbar { display: flex; align-items: center; gap: 10px; padding: 10px 18px; min-height: 30px; border-bottom: 1px solid var(--line); }
 .crumb { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-slot { display: contents; }
@@ -117,8 +115,9 @@ body.no-sidebar.mac .toolbar { padding-left: 84px; }
 /* The sidebar button sits in the sidebar; in the toolbar only while the
    sidebar is hidden, to bring it back. */
 .brand-btns { display: inline-flex; align-items: center; gap: 2px; }
-.toolbar .show-sidebar { display: none; }
-body.no-sidebar .toolbar .show-sidebar { display: inline-flex; }
+.show-sidebar { display: none; }
+body.no-sidebar .show-sidebar { display: inline-flex; flex: none; }
+.toolbar-end { display: flex; align-items: center; gap: 10px; flex: none; margin-left: auto; }
 
 /* Panes: one document, or two side by side or one above the other. */
 .panes { flex: 1; min-width: 0; min-height: 0; display: flex; }
@@ -126,8 +125,9 @@ body.no-sidebar .toolbar .show-sidebar { display: inline-flex; }
 .pane { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .pane > .doc { flex: 1; min-height: 0; }
 .pane-head { display: none; }
+/* A pane's tab row matches the toolbar it replaces. */
 .panes.split .pane-head {
-  display: flex; align-items: center; min-height: 30px; padding: 5px 12px;
+  display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 10px 18px;
   border-bottom: 1px solid var(--line);
 }
 .panes.split .pane-head .tabs { flex: 1; }

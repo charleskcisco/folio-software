@@ -149,6 +149,7 @@ function shortDate(epochSecs: number): string {
 
 let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: HTMLElement,
   $panes: HTMLElement, $divider: HTMLElement, $tabSlot: HTMLElement,
+  $toolbar: HTMLElement, $toolbarEnd: HTMLElement, $showSidebar: HTMLElement,
   $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement, $exportsView: HTMLElement,
   $findBar: HTMLElement;
 
@@ -172,7 +173,6 @@ function buildLayout() {
       if (next) { e.preventDefault(); next.focus(); }
     } });
   const sidebar = el("aside", { class: "sidebar", id: "sidebar" },
-    el("div", { class: "drag", "data-tauri-drag-region": "" }),
     el("div", { class: "brand", "data-tauri-drag-region": "" },
       el("span", { class: "wordmark", text: "Folio", "data-tauri-drag-region": "" }),
       el("span", { class: "brand-btns" }, sidebarButton("Hide the sidebar"),
@@ -187,11 +187,13 @@ function buildLayout() {
   );
   $crumb = el("div", { class: "crumb", "data-tauri-drag-region": "" });
   $tabSlot = el("div", { class: "tab-slot" });
-  const toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
-    sidebarButton("Show the sidebar", "show-sidebar"),
-    $tabSlot, $crumb, arrangeButton(),
+  $showSidebar = sidebarButton("Show the sidebar", "show-sidebar");
+  $toolbarEnd = el("div", { class: "toolbar-end" }, arrangeButton(),
     el("button", { class: "toolbar-cmd", title: `Commands (${MOD}P)`, onClick: openPalette },
       "Commands", el("span", { class: "shortcut", text: `${MOD}P` })));
+  $toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
+    $showSidebar, $tabSlot, $crumb, $toolbarEnd);
+  const toolbar = $toolbar;
   $banner = el("div", { class: "banner", hidden: true });
   $findBar = el("div", { class: "findbar", hidden: true });
   panes = [makePane()];
@@ -265,8 +267,26 @@ function setView(view: typeof S.view) {
   $exportsView.hidden = view !== "exports";
   ($main.querySelector(".empty") as HTMLElement).hidden = view !== "empty";
   $panel.hidden = view !== "editor" || !S.panel;
+  placeChrome();
   renderStatus();
   renderCrumb();
+}
+
+/** With two documents on show, the toolbar's row would hold nothing but
+ *  its buttons: they move into the panes' own tab rows instead -- the
+ *  sidebar button to the first, Arrange and Commands to the top right --
+ *  and the toolbar goes. */
+function placeChrome() {
+  if (!$toolbar) return;
+  const inPanes = panes.length > 1 && S.view === "editor";
+  $toolbar.hidden = inPanes;
+  if (inPanes) {
+    panes[0].head.prepend($showSidebar);
+    (splitDir === "row" ? panes[1] : panes[0]).head.append($toolbarEnd);
+  } else {
+    $toolbar.prepend($showSidebar);
+    $toolbar.append($toolbarEnd);
+  }
 }
 
 // ── Theme ────────────────────────────────────────────────────────────────
@@ -392,7 +412,7 @@ function makePane(): Pane {
   const editor = createEditor(host, editorOpts());
   const $editorWrap = el("div", { class: "doc" }, el("div", { class: "page" }, $details, host));
   const $tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Open notes", hidden: true });
-  const head = el("div", { class: "pane-head" });
+  const head = el("div", { class: "pane-head", "data-tauri-drag-region": "" });
   const root = el("section", { class: "pane" }, head, $editorWrap);
   const p: Pane = { root, head, $tabs, $editorWrap, $details, editor, tabs: [], active: -1 };
   // Clicking or tabbing into a pane makes it the one commands act on.
@@ -448,6 +468,7 @@ function layoutPanes() {
     $tabSlot.append(panes[0].$tabs);
   }
   for (const q of panes) q.root.classList.toggle("focused", panes.length > 1 && q === cur);
+  placeChrome();
   renderTabs();
   rememberTabs();
 }
@@ -528,6 +549,7 @@ async function moveTab(from: Pane, i: number, to: Pane) {
   cur = to;
   paneFocused();
   display(there >= 0 ? there : to.tabs.indexOf(t));
+  if (from.tabs.length && panes.includes(from)) drawPaneDetails(from);
 }
 
 function removePaneQuietly(p: Pane) {
@@ -768,7 +790,7 @@ async function closeTab(i: number, p: Pane = cur): Promise<boolean> {
   if (wasShown) {
     const next = Math.min(i, p.tabs.length - 1);
     if (p === cur && S.view === "editor") display(next);
-    else { showInPane(p, next); renderTabs(); rememberTabs(); }
+    else { showInPane(p, next); renderTabs(); rememberTabs(); drawPaneDetails(p); }
   } else {
     if (i < p.active) p.active--;
     renderTabs(); rememberTabs();
@@ -1016,6 +1038,7 @@ async function restoreTabs() {
   cur = loaded[Math.min(saved.focused ?? 0, loaded.length - 1)].pane;
   paneFocused();
   display(cur.active);
+  for (const q of panes) if (q !== cur) drawPaneDetails(q);
 }
 
 function renderBanner() {
@@ -1151,6 +1174,22 @@ async function renderDetails(draw = true) {
     citeStyles = await svc.call<NonNullable<typeof citeStyles>>("citations.styles").catch(() => null);
   }
   if (draw) drawDetails();
+}
+
+/** Draw Document details in a pane that is not in focus -- the other side,
+ *  as a window reopens. The form's state stays the focused note's. */
+async function drawPaneDetails(p: Pane) {
+  const t = shownTab(p);
+  if (!t || p === cur) return;
+  const r = await svc.call<{ fields: Fields; extra: string[]; citation: typeof detailsCite; notes: string }>(
+    "frontmatter.get", { text: tabText(t) }).catch(() => null);
+  if (!r || shownTab(p) !== t) return;
+  const kept = [detailsFields, detailsExtra, detailsCite, detailsNotes] as const;
+  const keptDoc = doc;
+  [detailsFields, detailsExtra, detailsCite, detailsNotes] = [r.fields, r.extra, r.citation, r.notes ?? ""];
+  doc = t.doc;                         // summary() and the YAML view read it
+  try { drawDetails(p.$details); }
+  finally { [detailsFields, detailsExtra, detailsCite, detailsNotes] = kept; doc = keptDoc; }
 }
 
 const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
