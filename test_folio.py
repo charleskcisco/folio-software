@@ -3195,3 +3195,22 @@ def test_endnotes_only_for_chicago():
     # bibliography, typed or generated.
     assert "Note = function" in folio_core._LUA_ENDNOTES
     assert 'block.identifier == "refs"' in folio_core._LUA_ENDNOTES
+
+
+def test_service_note_names_use_slashes(monkeypatch, tmp_path):
+    """The desktop sidebar groups notes into folders by "/", and renaming
+    treats "/" as a folder under the notes directory. On Windows names
+    are built with "\\", so the service must hand them over with "/":
+    Grant's sidebar listed "Lectures\\Cap 6 ..." ungrouped. Pins keep the
+    platform's own form, as they are saved."""
+    import folio_core
+    import folio_service as fs
+    monkeypatch.setattr(fs.os, "sep", "\\")
+    e = folio_core.Entry(path=tmp_path / "Lectures" / "Cap 6.md",
+                name="CAP Course\\Lectures\\Cap 6", modified=0.0)
+    out = fs.Service._note_json(e, {"CAP Course\\Lectures\\Cap 6"})
+    assert out["name"] == "CAP Course/Lectures/Cap 6"
+    assert out["pinned"] is True
+    assert fs._slashed("Essay") == "Essay"
+    monkeypatch.setattr(fs.os, "sep", "/")
+    assert fs._slashed("a\\b") == "a\\b"   # a backslash in a Mac file name stays

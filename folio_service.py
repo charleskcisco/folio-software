@@ -45,6 +45,11 @@ FAILED = -32002            # the operation ran and did not succeed
 REFUSED = -32003           # bad path, unknown setting, missing note
 
 
+
+def _slashed(name: str) -> str:
+    """A note name with "/" between folders, whatever the platform."""
+    return name.replace(os.sep, "/") if os.sep != "/" else name
+
 class ServiceError(Exception):
     def __init__(self, code, message, data=None):
         super().__init__(message)
@@ -114,7 +119,11 @@ class Service:
 
     @staticmethod
     def _note_json(e: core.Entry, pinned: set) -> dict:
-        return {"path": str(core._win_plain(e.path)), "name": e.name,
+        # The interface groups notes into folders by "/", and renaming
+        # treats "/" as "this folder under the notes directory", so names
+        # always cross with "/" -- on Windows they're built with "\".
+        # Pins keep the platform's own form, as they're saved.
+        return {"path": str(core._win_plain(e.path)), "name": _slashed(e.name),
                 "modified": e.modified, "pinned": e.name in pinned}
 
     def _pinned(self) -> set:
@@ -202,11 +211,12 @@ class Service:
         return self._note_json(e, self._pinned())
 
     async def notes_duplicate(self, path):
-        return {"name": await asyncio.to_thread(self.storage.duplicate_entry, self._entry(path))}
+        return {"name": _slashed(await asyncio.to_thread(
+            self.storage.duplicate_entry, self._entry(path)))}
 
     async def notes_conflict_copy(self, path, text):
-        return {"name": await asyncio.to_thread(
-            self.storage.save_conflict_copy, self._entry(path), text)}
+        return {"name": _slashed(await asyncio.to_thread(
+            self.storage.save_conflict_copy, self._entry(path), text))}
 
     async def notes_trash(self, path):
         await asyncio.to_thread(self.storage.delete_entry, self._entry(path))
