@@ -179,7 +179,12 @@ function buildLayout() {
   $tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Open notes", hidden: true });
   const toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
     el("button", { class: "icon-btn plain", "aria-label": "Show or hide the sidebar",
-      title: `Sidebar (${SIDEBAR_KEY})`, onClick: () => toggleSidebar() }, icon("sidebar")),
+      title: "Sidebar", onClick: () => toggleSidebar(),
+      // Named on hover, so a key changed in Settings shows here too.
+      onMouseenter: (e: MouseEvent) => {
+        const k = keyFor("sidebar");
+        (e.currentTarget as HTMLElement).title = k ? `Sidebar (${formatCombo(k)})` : "Sidebar";
+      } }, icon("sidebar")),
     $tabs, $crumb,
     el("button", { class: "toolbar-cmd", title: `Commands (${MOD}P)`, onClick: openPalette },
       "Commands", el("span", { class: "shortcut", text: `${MOD}P` })));
@@ -209,9 +214,8 @@ function buildLayout() {
     el("div", { id: "toast", role: "status", hidden: true }));
 }
 
-// The sidebar hides as in Finder and Notes: ⌃⌘S on a Mac, Ctrl+\ elsewhere.
-// Remembered between launches.
-const SIDEBAR_KEY = isMac ? "⌃⌘S" : "Ctrl+\\";
+// The sidebar hides as in Finder and Notes: ⌃⌘S on a Mac, Ctrl+\ elsewhere,
+// unless Settings > Hotkeys changes it. Remembered between launches.
 function toggleSidebar(show?: boolean) {
   const hidden = show === undefined ? !document.body.classList.contains("no-sidebar") : !show;
   document.body.classList.toggle("no-sidebar", hidden);
@@ -1135,7 +1139,19 @@ function commands(): Command[] {
   ];
 }
 
-const DEFAULT_KEYS: Record<string, string> = { find: "Mod+F", outline: "Mod+O" };
+/** Actions that are not about the note -- so not in the palette -- but
+ *  still have a hotkey Settings can change. */
+function appActions(): Command[] {
+  return [{ id: "sidebar", label: "Show or hide sidebar", run: () => toggleSidebar() }];
+}
+/** Everything a hotkey can be set for: the palette's commands, then these. */
+function bindables(): Command[] { return [...commands(), ...appActions()]; }
+
+const DEFAULT_KEYS: Record<string, string> = {
+  find: "Mod+F", outline: "Mod+O",
+  // As in Finder and Notes on a Mac.
+  sidebar: isMac ? "Mod+Ctrl+S" : "Mod+\\",
+};
 
 /** Each command's combination: the default, unless Settings changed it. */
 function keyFor(id: string): string {
@@ -1146,9 +1162,12 @@ function keyFor(id: string): string {
  *  wins over the editor's own. */
 function onCommandKey(e: KeyboardEvent) {
   if (!document.getElementById("overlay")!.hidden) return;
-  if (S.view !== "editor" || !doc) return;
   const combo = comboFromEvent(e);
   if (!combo) return;
+  // The app's own actions work with or without a note open.
+  const action = appActions().find((c) => keyFor(c.id) === combo);
+  if (action) { e.preventDefault(); e.stopPropagation(); action.run(); return; }
+  if (S.view !== "editor" || !doc) return;
   const cmd = commands().find((c) => keyFor(c.id) === combo);
   if (!cmd || (cmd.when && !cmd.when())) return;
   e.preventDefault();
@@ -1238,7 +1257,7 @@ function menuAccelerator(combo: string): string | null {
 async function syncMenu() {
   if (!isMac || !("__TAURI_INTERNALS__" in window)) return;
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("menu_sync", { items: commands().map((c) => ({
+  await invoke("menu_sync", { items: bindables().map((c) => ({
     id: c.id, accelerator: menuAccelerator(keyFor(c.id)), enabled: !c.when || c.when(),
   })) }).catch(() => {});
 }
@@ -1681,9 +1700,6 @@ function onKey(e: KeyboardEvent) {
     if (!$findBar.hidden) { closeFind(); e.preventDefault(); return; }
     if (S.panel) { togglePanel(S.panel); e.preventDefault(); return; }
   }
-  if ((isMac ? e.metaKey && e.ctrlKey && e.code === "KeyS" : e.ctrlKey && e.key === "\\")) {
-    e.preventDefault(); toggleSidebar(); return;
-  }
   // Ctrl+Tab and Ctrl+Shift+Tab move between tabs, on a Mac too.
   if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
     e.preventDefault(); cycleTab(e.shiftKey ? -1 : 1); return;
@@ -1927,7 +1943,7 @@ function hotkeyRows(): HTMLElement {
   const note = el("p", { class: "muted small", text: "" });
   const draw = () => {
     box.innerHTML = "";
-    for (const c of commands().filter((c) => !c.when || c.when())) {
+    for (const c of bindables().filter((c) => !c.when || c.when())) {
       const combo = keyFor(c.id);
       const btn = el("button", { class: "kbd-btn" + (combo ? "" : " unset"),
         text: combo ? formatCombo(combo) : "Not set", "aria-label": `Hotkey for ${c.label}` });
@@ -1953,7 +1969,7 @@ function hotkeyRows(): HTMLElement {
       if (!combo) return;                       // a modifier on its own: keep waiting
       if (!bindable(combo)) { note.textContent = `${formatCombo(combo)} would type a character. Add ${isMac ? "⌘, ⌃ or ⌥" : "Ctrl or Alt"}.`; return; }
       if (RESERVED.has(combo)) { note.textContent = `${formatCombo(combo)} is already used by Folio or the system.`; return; }
-      const other = commands().find((o) => o.id !== c.id && keyFor(o.id) === combo);
+      const other = bindables().find((o) => o.id !== c.id && keyFor(o.id) === combo);
       if (other) { note.textContent = `${formatCombo(combo)} is already set for ${other.label}.`; return; }
       finish(combo);
     };
