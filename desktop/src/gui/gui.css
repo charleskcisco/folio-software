@@ -120,8 +120,7 @@ body.no-sidebar .show-sidebar { display: inline-flex; flex: none; }
 .toolbar-end { display: flex; align-items: center; gap: 2px; flex: none; margin-left: auto; }
 /* macOS: the window's buttons sit in the first row, at its left -- over
    the sidebar, or, with the sidebar hidden, over the toolbar or the first
-   side's tab row. */
-   Zoomed (⌘+/⌘-), the page scales but those buttons don't: --zoom keeps
+   side's tab row. Zoomed (⌘+/⌘-), the page scales but those buttons don't: --zoom keeps
    the room for them, and the row's height, the same on screen. */
 body.mac:not(.fullscreen) .brand { padding-left: calc(84px / var(--zoom, 1)); }
 body.mac.no-sidebar:not(.fullscreen) .toolbar,
