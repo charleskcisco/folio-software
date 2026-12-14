@@ -20,6 +20,13 @@
   --heading: #e0af68; --link: #7aa2f7;
   color-scheme: dark;
 }
+:root[data-theme="white"] {
+  --bg: #ffffff; --side: #f1f1f0; --panel: #fafafa; --line: #e3e3e1;
+  --fg: #1d1d1f; --muted: #6e6e73; --accent: #86621c; --accent-fg: #ffffff;
+  --sel: rgba(0, 0, 0, 0.06); --field: #ffffff; --danger: #b3412c;
+  --heading: #8a4f0f; --link: #1f52a0;
+  color-scheme: light;
+}
 :root[data-theme="light"] {
   --bg: #f7f3ec; --side: #e8e0d2; --panel: #fcfaf6; --line: #ddd5c7;
   --fg: #2a2622; --muted: #665e53; --accent: #86621c; --accent-fg: #ffffff;

@@ -2642,6 +2642,8 @@ def create_app(storage):
     state.show_folders = bool(cfg.get("show_folders", False))
     state.list_titles = cfg.get("sidebar_label") == "title"
     scheme = cfg.get("color_scheme", "dark")
+    if scheme == "white":           # the desktop's white scheme; nearest here
+        scheme = "light"
     state.color_scheme = scheme if scheme in COLOR_SCHEMES else "dark"
     state.style = PtStyle.from_dict(COLOR_SCHEMES[state.color_scheme])
     _emit_terminal_colors(state.color_scheme)

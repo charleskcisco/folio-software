@@ -389,8 +389,10 @@ function placeChrome() {
 
 // ── Theme ────────────────────────────────────────────────────────────────
 
-type Scheme = "dark" | "light" | "green" | "amber";
-const SCHEMES: [Scheme, string][] = [["dark", "Dark"], ["light", "Light"], ["green", "Green"], ["amber", "Amber"]];
+// "light" is the sepia scheme the deck calls light, shown here as Warm;
+// "white" is the desktop's plain white one, shown as Light.
+type Scheme = "dark" | "white" | "light" | "green" | "amber";
+const SCHEMES: [Scheme, string][] = [["dark", "Dark"], ["white", "Light"], ["light", "Warm"], ["green", "Green"], ["amber", "Amber"]];
 
 /** One of the deck's color schemes; anything unknown is dark, as there. */
 function applyTheme(scheme: string | null) {
