@@ -27,7 +27,8 @@ const svc = new Service();
 // ── State ────────────────────────────────────────────────────────────────
 
 const S = {
-  notes: [] as Note[],
+  notes: [] as Note[],                    // the sidebar's list: filtered while searching
+  allNotes: [] as Note[],                 // every note, whatever the search
   query: "",
   view: "empty" as "empty" | "editor",
   panel: "" as "" | "history" | "spell",
@@ -408,9 +409,14 @@ function applyTheme(scheme: string | null) {
 
 async function refreshList() {
   const query = S.query;
-  const notes = await svc.call<Note[]>("notes.list", { query, titles: S.sidebarLabel === "title" });
+  const titles = S.sidebarLabel === "title";
+  const [all, notes] = await Promise.all([
+    svc.call<Note[]>("notes.list", { query: "", titles }),
+    query ? svc.call<Note[]>("notes.list", { query, titles }) : null,
+  ]);
   if (query !== S.query) return;          // a newer search has started
-  S.notes = notes;
+  S.allNotes = all;
+  S.notes = notes ?? all;
   renderList();
 }
 
@@ -837,7 +843,7 @@ async function openNote(path: string, where: "here" | "tab" = "here",
       body = split(tabText(other)).body;
     } else {
       const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path });
-      const n = S.notes.find((x) => x.path === path);
+      const n = S.allNotes.find((x) => x.path === path);
       const parts = split(r.text);
       body = parts.body;
       d = { path, name: n?.name ?? path.split(/[\\/]/).pop()!.replace(/\.md$/, ""), fm: parts.fm,
@@ -890,7 +896,7 @@ async function releaseDoc(d: Doc, text: string, last = true): Promise<boolean> {
 async function tabHistory(dir: -1 | 1) {
   const t = cur.tabs[cur.active];
   if (!t || S.view !== "editor") return;
-  const exists = (p: string) => S.notes.some((n) => n.path === p);
+  const exists = (p: string) => S.allNotes.some((n) => n.path === p);
   const back = (t.back ?? []).filter(exists), fwd = (t.fwd ?? []).filter(exists);
   const path = dir < 0 ? back.pop() : fwd.shift();
   if (!path) { t.back = back; t.fwd = fwd; renderTabs(); return; }
@@ -1013,7 +1019,7 @@ function renderPaneTabs(p: Pane) {
 }
 
 function tabLabel(t: Tab): string {
-  const n = S.notes.find((x) => x.path === t.doc.path);
+  const n = S.allNotes.find((x) => x.path === t.doc.path);
   return (S.sidebarLabel === "title" && n?.title) || t.doc.name.split("/").pop()!;
 }
 
@@ -1115,7 +1121,7 @@ function dragTab(from: Pane, i: number, tab: HTMLElement, down: PointerEvent) {
 function quickOpen() {
   picker<Note>({
     label: "Open in a new tab", placeholder: "Open a note in a new tab", empty: "No notes yet.",
-    items: S.notes.map((n) => ({
+    items: S.allNotes.map((n) => ({
       label: (S.sidebarLabel === "title" && n.title) || n.name,
       hint: shortDate(n.modified),
       search: `${n.title ?? ""} ${n.name}`,
@@ -1144,7 +1150,7 @@ async function restoreTabs() {
   const loaded: { pane: Pane; active: number }[] = [];
   for (const sp of list) {
     const p = loaded.length === 0 ? panes[0] : makePane();
-    const paths = (sp.paths ?? []).filter((x) => S.notes.some((n) => n.path === x));
+    const paths = (sp.paths ?? []).filter((x) => S.allNotes.some((n) => n.path === x));
     for (const path of paths) {
       try {
         const other = holders(path)[0];
@@ -2064,7 +2070,7 @@ async function newNote() {
 }
 
 function noteName(path: string): string {
-  return S.notes.find((n) => n.path === path)?.name ?? path.split(/[\\/]/).pop()!.replace(/\.md$/, "");
+  return S.allNotes.find((n) => n.path === path)?.name ?? path.split(/[\\/]/).pop()!.replace(/\.md$/, "");
 }
 
 async function renameNote(path: string) {
