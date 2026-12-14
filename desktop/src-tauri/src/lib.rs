@@ -147,6 +147,15 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
         config.x = Some(x + 28.0);
         config.y = Some(y + 28.0);
         config.center = false;
+    } else if let Some(p) = load_place() {
+        // The first window reopens where the last one was left.
+        config.x = Some(p.x);
+        config.y = Some(p.y);
+        config.width = p.width;
+        config.height = p.height;
+        config.maximized = p.maximized;
+        config.center = false;
+        *PLACE.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
     }
     #[cfg(target_os = "macos")]
     {
@@ -183,6 +192,9 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
 /// is 1280x800, less the taskbar, so a 760-high window plus its frame ran
 /// off the bottom.
 fn fit_to_screen(w: &tauri::WebviewWindow) {
+    if w.is_maximized().unwrap_or(false) {
+        return;
+    }
     let monitor = match w.current_monitor() {
         Ok(Some(m)) => m,
         _ => match w.primary_monitor() {
@@ -223,6 +235,105 @@ fn fit_to_screen(w: &tauri::WebviewWindow) {
     };
     if shrunk || (x, y) != (pos.x, pos.y) {
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
+// ── Window memory ───────────────────────────────────────────────────────
+// Where and how big the window was, so Folio reopens there, as Windows and
+// Mac apps do: logical position and size, and whether it was maximized.
+// The last window moved or resized wins. fit_to_screen still runs after,
+// so a place on a monitor that's since been unplugged comes back on screen.
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+struct WindowPlace {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    maximized: bool,
+}
+
+static PLACE: std::sync::Mutex<Option<WindowPlace>> = std::sync::Mutex::new(None);
+
+fn place_file() -> Option<std::path::PathBuf> {
+    folio_config_dir().map(|d| d.join("window.json"))
+}
+
+fn load_place() -> Option<WindowPlace> {
+    let p: WindowPlace = serde_json::from_str(&std::fs::read_to_string(place_file()?).ok()?).ok()?;
+    let sane = |v: f64| v.is_finite() && v.abs() < 100_000.0;
+    (sane(p.x) && sane(p.y) && sane(p.width) && sane(p.height) && p.width >= 200.0 && p.height >= 150.0)
+        .then_some(p)
+}
+
+/// Note a window's place after it moves or resizes. A maximized window
+/// keeps the size it had before, to restore to; a minimized or full-screen
+/// one isn't noted at all (Windows parks a minimized window at -32000).
+fn note_place(w: &tauri::Window) {
+    if w.is_minimized().unwrap_or(true) || w.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    let maximized = w.is_maximized().unwrap_or(false);
+    let mut place = PLACE.lock().unwrap_or_else(|e| e.into_inner());
+    if maximized {
+        if let Some(p) = place.as_mut() {
+            p.maximized = true;
+        }
+        return;
+    }
+    let (Ok(pos), Ok(size), Ok(scale)) = (w.outer_position(), w.inner_size(), w.scale_factor()) else {
+        return;
+    };
+    *place = Some(WindowPlace {
+        x: pos.x as f64 / scale,
+        y: pos.y as f64 / scale,
+        width: size.width as f64 / scale,
+        height: size.height as f64 / scale,
+        maximized: false,
+    });
+}
+
+fn save_place() {
+    let Some(p) = *PLACE.lock().unwrap_or_else(|e| e.into_inner()) else {
+        return;
+    };
+    if let (Some(file), Ok(json)) = (place_file(), serde_json::to_string(&p)) {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, json);
+    }
+}
+
+/// Windows 11's snap layouts menu, for the maximize button Folio draws
+/// itself. Windows opens that menu when the pointer rests on a window's
+/// own maximize button, but it can't see one drawn in the page. So after
+/// a rest on Folio's, the page asks here, and Folio presses Win+Z, which
+/// opens the same menu in the same place (tauri-plugin-decorum's trick).
+#[tauri::command(async)]
+fn snap_layouts() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_LWIN, VK_Z,
+        };
+        let key = |vk: u16, up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        // All four in one call, so the Windows key can't be left held down.
+        let keys = [key(VK_LWIN, false), key(VK_Z, false), key(VK_Z, true), key(VK_LWIN, true)];
+        unsafe {
+            SendInput(keys.len() as u32, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+        }
     }
 }
 
@@ -603,9 +714,14 @@ pub fn run() {
         .manage(service::ServiceSession::default())
         .on_window_event(|window, event| {
             // A closed window's service has nothing left to serve.
-            if let tauri::WindowEvent::Destroyed = event {
-                use tauri::Manager;
-                window.state::<service::ServiceSession>().stop_window(window.label());
+            match event {
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => note_place(window),
+                tauri::WindowEvent::Destroyed => {
+                    use tauri::Manager;
+                    save_place();
+                    window.state::<service::ServiceSession>().stop_window(window.label());
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -622,12 +738,16 @@ pub fn run() {
             window_new,
             window_initial_note,
             menu_sync,
+            snap_layouts,
             service::service_start,
             service::service_send,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                save_place();
+            }
             // The desktop interface keeps the note's text in the window, so
             // any other way of exiting (the last window closing, say) also
             // asks it to save first; app_exit's own request, which carries

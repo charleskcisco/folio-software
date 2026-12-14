@@ -83,6 +83,9 @@ body.mac .brand { min-height: calc(51px / var(--zoom, 1)); }
 .search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 1px; margin: 0 -4px; padding: 0 4px; }
 .heading { font-size: 11px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; color: var(--muted); padding: 10px 8px 4px; }
+/* The Notes heading carries the new-note button at its end. */
+.heading.with-btn { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; padding-bottom: 0; padding-right: 2px; }
+.heading-btn { width: 22px; height: 22px; padding: 0; }
 .row {
   display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
   text-align: left; border: 0; border-radius: 6px; padding: 6px 9px; background: transparent;
@@ -103,7 +106,37 @@ body.mac .brand { min-height: calc(51px / var(--zoom, 1)); }
 
 /* Main column */
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-body.no-sidebar .sidebar { display: none; }
+/* Hidden, the sidebar folds to a strip of icons: show it again, Exports,
+   Trash and Settings. The search and the list keep their width as it
+   folds, so they're clipped rather than reflowed, and fade. */
+:root { --rail-w: 46px; }
+.sidebar { overflow: hidden; }
+.sidebar > .search, .sidebar > .list { flex-shrink: 0; width: calc(var(--sidebar-w, 260px) - 25px); }
+.sidebar > .list { flex-shrink: 1; }
+body.no-sidebar .sidebar { flex-basis: var(--rail-w); padding-left: 6px; padding-right: 6px; }
+body.no-sidebar .sidebar > .search, body.no-sidebar .sidebar > .list, body.no-sidebar .resizer {
+  opacity: 0; visibility: hidden; pointer-events: none; }
+body.no-sidebar .wordmark, body.no-sidebar .brand-btns .icon-btn:not(.brand-toggle) { display: none; }
+body.no-sidebar .brand { justify-content: center; padding: 0; }
+.foot-btn { white-space: nowrap; overflow: hidden; position: relative; }
+.foot-btn svg, .foot-btn .label { flex: none; }
+body.no-sidebar .foot { border-top-color: transparent; }
+body.no-sidebar .foot-btn .update-dot { position: absolute; left: 22px; top: 6px; margin: 0; }
+/* The rail's own show button is for a Mac, whose window buttons fill
+   the rail's first row; elsewhere the first row's button stays. */
+.rail-toggle { display: none; }
+body.mac.no-sidebar:not(.fullscreen) .rail-toggle { display: inline-flex; align-self: center; flex: none; }
+body.mac.no-sidebar:not(.fullscreen) .brand-btns { display: none; }
+body.animate .sidebar { transition: flex-basis 0.2s ease, padding 0.2s ease; }
+body.animate .sidebar > .search, body.animate .sidebar > .list {
+  transition: opacity 0.15s ease 0.08s, visibility 0s linear 0s; }
+body.animate.no-sidebar .sidebar > .search, body.animate.no-sidebar .sidebar > .list {
+  transition: opacity 0.1s ease, visibility 0s linear 0.1s; }
+body.animate .toolbar, body.animate .panes.split .pane:first-child .pane-head { transition: padding-left 0.2s ease; }
+body.resizing .sidebar { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  body.animate .sidebar, body.animate .sidebar > *, body.animate .toolbar, body.animate .pane-head { transition: none !important; }
+}
 .resizer {
   position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; z-index: 5;
   cursor: col-resize; touch-action: none;
@@ -114,11 +147,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .crumb { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-slot { display: contents; }
 .tab-slot:has(> .tabs:not([hidden])) + .crumb:empty { flex: 0; }
-/* The sidebar button sits in the sidebar; in the toolbar only while the
-   sidebar is hidden, to bring it back. */
 .brand-btns { display: inline-flex; align-items: center; gap: 2px; }
-.show-sidebar { display: none; }
-body.no-sidebar .show-sidebar { display: inline-flex; flex: none; }
 .toolbar-end { display: flex; align-items: center; gap: 2px; flex: none; margin-left: auto; }
 /* Windows: Folio's own minimize, maximize and close, flush with the
    window's top-right corner (the row's 10px/18px padding is undone). */
@@ -137,7 +166,8 @@ body.win-frame .toolbar-end { align-self: stretch; margin: -10px -18px -10px aut
    the room for them, and the row's height, the same on screen. */
 body.mac:not(.fullscreen) .brand { padding-left: calc(84px / var(--zoom, 1)); }
 body.mac.no-sidebar:not(.fullscreen) .toolbar,
-body.mac.no-sidebar:not(.fullscreen) .panes.split .pane:first-child .pane-head { padding-left: calc(90px / var(--zoom, 1)); }
+body.mac.no-sidebar:not(.fullscreen) .panes.split .pane:first-child .pane-head {
+  padding-left: max(18px, calc(90px / var(--zoom, 1) - var(--rail-w))); }
 body.mac .toolbar, body.mac .panes.split .pane-head {
   box-sizing: border-box; min-height: calc(51px / var(--zoom, 1)); padding-top: 0; padding-bottom: 0;
 }
@@ -316,8 +346,10 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
   text-underline-offset: 4px; text-decoration-skip-ink: none;
 }
 .status { display: flex; gap: 18px; padding: 7px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; min-height: 18px; }
-/* The count is a button, and looks like one: an outlined chip with an
-   up-down mark, even when counting is off. */
+/* The save state sits at the far end, balancing the count. */
+.status .save-state { margin-left: auto; }
+/* The count is a button, and looks like one: an outlined chip, even when
+   counting is off. */
 /* A newer Folio has been released: a dot on Settings, a line inside. */
 .update-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; margin-left: auto; }
 .update-dot[hidden] { display: none; }
@@ -332,7 +364,6 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
   border: 1px solid var(--line); border-radius: 999px; background: transparent;
   color: inherit; font: inherit; cursor: pointer;
 }
-.status .count svg { width: 11px; height: 11px; opacity: 0.7; }
 .status .count:hover { color: var(--fg); background: var(--sel); }
 .status .count.off { font-style: italic; }
 

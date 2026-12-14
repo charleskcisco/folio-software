@@ -34,3 +34,9 @@ tauri-plugin-dialog = "2"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-web-kit = "0.3"
+
+# Windows: SendInput, to open the snap layouts menu from Folio's own
+# maximize button (snap_layouts in src/lib.rs). Already in the build
+# through tauri; this only switches on the bindings Folio uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }

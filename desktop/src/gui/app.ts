@@ -118,7 +118,6 @@ const ICON = {
   check: '<path d="M5 12l5 5L20 7"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
   terminal: '<path d="M5 7l5 5-5 5M12 18h7"/>',
-  cycle: '<path d="M7 10l5-5 5 5M7 14l5 5 5-5"/>',
 };
 function icon(name: keyof typeof ICON, size = 16): SVGElement {
   const wrap = document.createElement("span");
@@ -130,6 +129,14 @@ function icon(name: keyof typeof ICON, size = 16): SVGElement {
 // With no system title bar, the first row's far end carries minimize,
 // maximize and close, drawn like Windows' own. They sit wherever the
 // toolbar's end is: the toolbar, or the right-hand (or top) pane's head.
+
+/** Windows 11 (platform version 13 or later), which has snap layouts. */
+let win11 = false;
+if (WIN_FRAME) {
+  (navigator as unknown as { userAgentData?: { getHighEntropyValues(h: string[]): Promise<{ platformVersion?: string }> } })
+    .userAgentData?.getHighEntropyValues(["platformVersion"])
+    .then((v) => { win11 = parseInt(v.platformVersion ?? "0", 10) >= 13; }).catch(() => {});
+}
 
 const WIN_GLYPH = {
   min: '<path d="M0 5.5h10"/>',
@@ -155,6 +162,17 @@ function windowControls(): HTMLElement {
     max.setAttribute("aria-label", max.title);
   };
   win().then((w) => { w.onResized(() => { showState(); }); showState(); }).catch(() => {});
+  // Windows 11 opens its snap layouts menu when the pointer rests on a
+  // maximize button; it can't see this one, so Folio asks for the menu.
+  let rest = 0;
+  max.addEventListener("mouseenter", () => {
+    if (!win11) return;
+    rest = window.setTimeout(async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      invoke("snap_layouts").catch(() => {});
+    }, 600);
+  });
+  for (const ev of ["mouseleave", "mousedown"]) max.addEventListener(ev, () => clearTimeout(rest));
   return el("div", { class: "win-controls" },
     el("button", { class: "win-btn", "aria-label": "Minimize", title: "Minimize",
       onClick: async () => (await win()).minimize() }, winGlyph("min")),
@@ -193,7 +211,7 @@ function shortDate(epochSecs: number): string {
 
 let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: HTMLElement,
   $panes: HTMLElement, $divider: HTMLElement, $tabSlot: HTMLElement,
-  $toolbar: HTMLElement, $toolbarEnd: HTMLElement, $showSidebar: HTMLElement, $settingsBtn: HTMLElement,
+  $toolbar: HTMLElement, $toolbarEnd: HTMLElement, $settingsBtn: HTMLElement,
   $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement, $exportsView: HTMLElement,
   $findBar: HTMLElement;
 
@@ -219,26 +237,26 @@ function buildLayout() {
   const sidebar = el("aside", { class: "sidebar", id: "sidebar" },
     el("div", { class: "brand", "data-tauri-drag-region": "" },
       el("span", { class: "wordmark", text: "Folio", "data-tauri-drag-region": "" }),
-      el("span", { class: "brand-btns" }, sidebarButton("Hide the sidebar"),
-        el("button", { class: "icon-btn", "aria-label": "New note", title: `New note (${MOD}N)`, onClick: newNote }, icon("plus")))),
+      el("span", { class: "brand-btns" }, sidebarButton("brand-toggle"))),
+    sidebarButton("rail-toggle"),
     el("label", { class: "search" }, icon("search", 15), $search),
     $list,
     el("div", { class: "foot" },
-      el("button", { class: "foot-btn", onClick: showExports }, icon("file"), "Exports"),
-      el("button", { class: "foot-btn", onClick: showTrash }, icon("trash"), "Trash"),
+      el("button", { class: "foot-btn", onClick: showExports, title: "Exports" }, icon("file"), el("span", { class: "label", text: "Exports" })),
+      el("button", { class: "foot-btn", onClick: showTrash, title: "Trash" }, icon("trash"), el("span", { class: "label", text: "Trash" })),
       $settingsBtn = el("button", { class: "foot-btn", onClick: openSettings, title: `Settings (${MOD},)` },
-        icon("gear"), "Settings", el("span", { class: "update-dot", "aria-label": "Update available", hidden: true }))),
+        icon("gear"), el("span", { class: "label", text: "Settings" }),
+        el("span", { class: "update-dot", "aria-label": "Update available", hidden: true }))),
     sidebarResizer(),
   );
   $crumb = el("div", { class: "crumb", "data-tauri-drag-region": "" });
   $tabSlot = el("div", { class: "tab-slot" });
-  $showSidebar = sidebarButton("Show the sidebar", "show-sidebar");
   $toolbarEnd = el("div", { class: "toolbar-end" }, arrangeButton(),
     el("button", { class: "icon-btn plain toolbar-cmd", "aria-label": "Commands",
       title: `Commands (${MOD}P)`, onClick: openPalette }, icon("terminal")),
     ...(WIN_FRAME ? [windowControls()] : []));
   $toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
-    $showSidebar, $tabSlot, $crumb, $toolbarEnd);
+    $tabSlot, $crumb, $toolbarEnd);
   const toolbar = $toolbar;
   $banner = el("div", { class: "banner", hidden: true });
   $findBar = el("div", { class: "findbar", hidden: true });
@@ -260,14 +278,16 @@ function buildLayout() {
     el("div", { id: "toast", role: "status", hidden: true }));
 }
 
-/** The sidebar's show/hide button. Its tooltip names the key, read on
+/** The sidebar's show/hide button: in its first row, or, collapsed on a
+ *  Mac, just under the window buttons. Its tooltip names the key, read on
  *  hover so a key changed in Settings shows. */
-function sidebarButton(label: string, extra = ""): HTMLElement {
-  return el("button", { class: `icon-btn plain ${extra}`.trim(), "aria-label": label, title: label,
+function sidebarButton(extra: string): HTMLElement {
+  const label = () => document.body.classList.contains("no-sidebar") ? "Show the sidebar" : "Hide the sidebar";
+  return el("button", { class: `icon-btn plain ${extra}`, "aria-label": "Show or hide the sidebar",
     onClick: () => toggleSidebar(),
     onMouseenter: (e: MouseEvent) => {
       const k = keyFor("sidebar");
-      (e.currentTarget as HTMLElement).title = k ? `${label} (${formatCombo(k)})` : label;
+      (e.currentTarget as HTMLElement).title = k ? `${label()} (${formatCombo(k)})` : label();
     } }, icon("sidebar"));
 }
 
@@ -327,10 +347,8 @@ function placeChrome() {
   const inPanes = panes.length > 1 && S.view === "editor";
   $toolbar.hidden = inPanes;
   if (inPanes) {
-    panes[0].head.prepend($showSidebar);
     (splitDir === "row" ? panes[1] : panes[0]).head.append($toolbarEnd);
   } else {
-    $toolbar.prepend($showSidebar);
     $toolbar.append($toolbarEnd);
   }
 }
@@ -408,7 +426,10 @@ function renderList() {
   if (pinned.length) {
     $list.append(el("div", { class: "heading", text: "Pinned" }), ...pinned.map((n) => row(n)));
   }
-  $list.append(el("div", { class: "heading", text: searching ? "Results" : "Notes" }));
+  $list.append(el("div", { class: "heading with-btn" },
+    el("span", { text: searching ? "Results" : "Notes" }),
+    el("button", { class: "icon-btn plain heading-btn", "aria-label": "New note", title: `New note (${MOD}N)`,
+      onClick: newNote }, icon("plus", 14))));
   if (!rest.length) {
     $list.append(el("div", { class: "none", text: searching ? `No notes match “${S.query}”.` : "No notes yet." }));
   } else if (searching || !S.sidebarFolders) {
@@ -1412,9 +1433,8 @@ function renderStatus() {
   $status.append(
     el("button", { class: "count" + (countMode === "off" ? " off" : ""),
       title: "Click to count words, paragraphs, or neither", onClick: cycleCount },
-      el("span", { text: countMode === "off" ? "Count off" : `${n.toLocaleString()} ${unit}${n === 1 ? "" : "s"}` }),
-      icon("cycle")),
-    el("span", { text: state }));
+      el("span", { text: countMode === "off" ? "Count off" : `${n.toLocaleString()} ${unit}${n === 1 ? "" : "s"}` })),
+    el("span", { class: "save-state", text: state }));
 }
 
 function renderCrumb() {
@@ -2766,6 +2786,8 @@ export async function start() {
   buildLayout();
   applyZoom(zoom);
   toggleSidebar(localStorage.getItem("folio.sidebar") !== "hidden");
+  // Animate showing and hiding the sidebar from now on, not this first layout.
+  requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("animate")));
   setSidebarWidth(Number(localStorage.getItem("folio.sidebarWidth")) || SIDEBAR_W.normal);
   setView("empty");
   try {
