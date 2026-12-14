@@ -31,7 +31,9 @@ from prompt_toolkit.cursor_shapes import CursorShape
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition
+from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.mouse_events import MouseEventType
 from prompt_toolkit.layout.containers import (
     ConditionalContainer, DynamicContainer, Float, FloatContainer,
@@ -3656,21 +3658,25 @@ def create_app(storage):
                align=WindowAlign.RIGHT, style="class:status", dont_extend_width=True),
     ])
 
+    # Ctrl+Tab and Ctrl+1/2 need foot's help (support/foot-keys.ini), so
+    # only a deck lists them; in the desktop's classic window it's ^PgUp/Dn.
+    _TAB_KEYS = ([("^pg", "Switch tab")] if _is_desktop()
+                 else [("^tab", "Switch tab"), ("^1/2", "Go to tab")])
     _KB_ALL = _keys([
         ("esc", "Folio"), ("^p", "Commands"), ("^q", "Quit"), ("^s", "Save"),
         ("^b", "Bold"), ("^i", "Italic"), ("^k", "Footnote"), ("^r", "Cite"),
         ("^f", "Find/Replace"), ("^l", "Outline"), ("^z", "Undo"),
-        ("^y", "Redo"), ("^o", "Open note"), ("^t", "Open in tab"),
-        ("^w", "Close tab"), ("^pg", "Switch tab"),
-    ])
+        ("^y", "Redo"), ("^n", "New note"), ("^o", "Open note"),
+        ("^t", "Open in tab"), ("^w", "Close tab"),
+    ] + _TAB_KEYS)
     _KB_SECTIONS = [
         _keys([("esc", "Folio"),
                ("^p", "Commands"), ("^q", "Quit"), ("^s", "Save")]),
         _keys([("^b", "Bold"), ("^i", "Italic"), ("^k", "Footnote"),
                ("^r", "Cite"), ("^f", "Find/Replace")]),
         _keys([("^l", "Outline"), ("^z", "Undo"), ("^y", "Redo")]),
-        _keys([("^o", "Open note"), ("^t", "Open in tab"),
-               ("^w", "Close tab"), ("^pg", "Switch tab")]),
+        _keys([("^n", "New note"), ("^o", "Open note"),
+               ("^t", "Open in tab"), ("^w", "Close tab")] + _TAB_KEYS),
     ]
     # Keep descriptions <= 15 chars so each line ( 5 for the key + 2
     # spaces + desc) fits the narrow 22-column guide panel without being
@@ -3789,7 +3795,8 @@ def create_app(storage):
                 rec["label"] = name
             out.append(("class:md.heading" if i == state.tab_index
                         else "class:hint", rec["label"]))
-        out.append(("class:hint", "    (^PgUp/^PgDn) switch"))
+        out.append(("class:hint", "    (^PgUp/^PgDn) switch" if _is_desktop()
+                    else "    (^Tab) switch"))
         return out
 
     tab_strip = ConditionalContainer(
@@ -4433,11 +4440,8 @@ def create_app(storage):
             show_notification(state, "Screenshot failed (grim not available).")
 
     # -- Journal screen --
-    @kb.add("n", filter=entry_list_focused)
-    def _(event):
-        if state.showing_exports:
-            return
-
+    def new_note():
+        """Ask for a name, then open the new note in the tab in front."""
         async def _do():
             dlg = InputDialog(title="New Entry", label_text="Name:",
                               ok_text="Create")
@@ -4447,6 +4451,17 @@ def create_app(storage):
                 open_entry(str(entry.path))
 
         asyncio.ensure_future(_do())
+
+    @kb.add("n", filter=entry_list_focused)
+    @kb.add("c-n", filter=entry_list_focused)
+    def _(event):
+        if state.showing_exports:
+            return
+        new_note()
+
+    @kb.add("c-n", filter=is_editor & no_float)
+    def _(event):
+        new_note()
 
     def _selected_entry():
         # Resolve the highlighted entry from the DISPLAY list, which is
@@ -4472,8 +4487,22 @@ def create_app(storage):
 
     @kb.add("c-pagedown", filter=is_editor & no_float)
     @kb.add("c-pageup", filter=is_editor & no_float)
+    @kb.add(_KEY_CTRL_TAB, filter=is_editor & no_float)
+    @kb.add(_KEY_CTRL_SHIFT_TAB, filter=is_editor & no_float)
     def _(event):
         switch_tab()
+
+    # Ctrl+1 / Ctrl+2: straight to a tab, as ⌘1/⌘2 on the desktop.
+    @kb.add(_KEY_CTRL_1, filter=is_editor & no_float)
+    @kb.add(_KEY_CTRL_2, filter=is_editor & no_float)
+    def _(event):
+        i = 0 if event.key_sequence[0].key == _KEY_CTRL_1 else 1
+        if i >= len(state.tabs):
+            show_notification(
+                state, "Only one note is open — (t) on the list opens"
+                " another beside it.", duration=4.0)
+        elif i != state.tab_index:
+            switch_tab()
 
     @kb.add("r", filter=entry_list_focused)
     def _(event):
@@ -5134,10 +5163,8 @@ def create_app(storage):
     def _(event):
         do_italic()
 
-    # Footnote: ^K. (While Find is open, ^K is its "next match".) ^N
-    # still works too, for hands that learned it.
+    # Footnote: ^K. (While Find is open, ^K is its "next match".)
     @kb.add("c-k", filter=editor_focused & ~find_panel_open)
-    @kb.add("c-n", filter=editor_focused)
     def _(event):
         do_footnote()
 
@@ -5356,7 +5383,8 @@ def create_app(storage):
                 cmds += [("Word count", "Words / ¶ / off", cmd_word_count),
                          ("Close tab", "^W", close_tab)]
                 if len(state.tabs) > 1:
-                    cmds += [("Switch tab", "^PgUp/^PgDn", switch_tab)]
+                    cmds += [("Switch tab", "^PgUp/^PgDn" if _is_desktop()
+                              else "^Tab", switch_tab)]
                 cmds.sort(key=lambda c: c[0])
             else:
                 cmds = [
@@ -5781,6 +5809,18 @@ def _run_quietly(app):
                 stream.close()
             except OSError:
                 pass
+
+
+# Keys a terminal can't tell apart from others (Ctrl+Tab is Tab, Ctrl+1 is
+# 1), which the deck's foot sends as "CSI u" sequences instead -- see
+# support/foot-keys.ini, which run.sh hooks into the deck's foot.ini.
+# Elsewhere these sequences never arrive and the keys do what they did.
+_KEY_CTRL_TAB, _KEY_CTRL_SHIFT_TAB, _KEY_CTRL_1, _KEY_CTRL_2 = (
+    Keys.F21, Keys.F22, Keys.F23, Keys.F24)
+ANSI_SEQUENCES.update({
+    "\x1b[9;5u": _KEY_CTRL_TAB, "\x1b[9;6u": _KEY_CTRL_SHIFT_TAB,
+    "\x1b[49;5u": _KEY_CTRL_1, "\x1b[50;5u": _KEY_CTRL_2,
+})
 
 
 def main() -> None:

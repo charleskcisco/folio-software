@@ -44,6 +44,34 @@ repair_emptied_files() {
 
 repair_emptied_files
 
+# Hook support/foot-keys.ini into the deck's foot.ini, so foot sends
+# Ctrl+Tab and Ctrl+1/2 as keys Folio can tell apart (to a terminal they
+# are otherwise Tab and 1). One include= line, added once, right under
+# [main]; the rest of the deck's foot.ini is left as it is. foot reads it
+# when it starts, so it takes effect from the next restart. Skipped where
+# foot isn't installed or has no foot.ini (a laptop, a fresh install).
+hook_foot_keys() {
+    local ini="${HOME}/.config/foot/foot.ini"
+    local keys="${SCRIPT_DIR}/support/foot-keys.ini"
+    command -v foot >/dev/null 2>&1 || return 0
+    [ -f "$ini" ] && [ -f "$keys" ] || return 0
+    grep -qF "include=${keys}" "$ini" && return 0
+    foot --check-config >/dev/null 2>&1 || return 0   # already unreadable: leave it be
+    if grep -q '^\[main\]' "$ini"; then
+        sed -i "0,/^\[main\]/s||[main]\ninclude=${keys}|" "$ini"
+    else
+        sed -i "1i include=${keys}" "$ini"
+    fi
+    # A config foot can't read would start it with defaults and a warning;
+    # take the line back out rather than risk that.
+    if ! foot --check-config >/dev/null 2>&1; then
+        sed -i "\|^include=${keys}\$|d" "$ini"
+    fi
+    sync
+}
+
+hook_foot_keys
+
 while true; do
     # Imported, not run as a script: Python caches an imported module's
     # compiled bytecode in __pycache__ but recompiles a script on every
