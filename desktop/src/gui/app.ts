@@ -2365,41 +2365,6 @@ const ZOOMS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 // better on a laptop than the full size did.
 const BASE_ZOOM = 0.9;
 let zoom = Number(localStorage.getItem("folio.zoom")) || 1;
-/** Folded on a Mac: the corner tile's outline, one path from the top of
- *  its edge, round into the toolbar's line, along it, and round down into
- *  the strip's edge, so the curves and the lines meet. The sizes are set
- *  here too, to whole points, so the lines fall on whole pixels as the
- *  toolbar's and the strip's own lines do. */
-let $corner: SVGSVGElement | null = null;
-function drawCorner() {
-  if (!document.body.classList.contains("mac") || !$toolbar) return;
-  const z = zoom * BASE_ZOOM;
-  const railW = Math.round(46 * z) / z, tileW = Math.round(84 + 48 * z) / z, brandH = 48 / z;
-  const bs = document.body.style;
-  bs.setProperty("--rail-w", `${railW}px`);
-  bs.setProperty("--brand-h", `${brandH}px`);
-  bs.setProperty("--tile-mac", `${tileW}px`);
-  // A 1px line as the toolbar's is actually drawn, zoomed.
-  const h = parseFloat(getComputedStyle($toolbar).borderBottomWidth) || 1;
-  const r = 10, W = tileW + 4, H = brandH + r + 4;
-  const xt = tileW - h / 2, xs = railW - h / 2, y = brandH - h / 2;
-  if (!$corner) {
-    $corner = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    $corner.id = "corner";
-    $corner.setAttribute("aria-hidden", "true");
-    $corner.innerHTML = '<path class="c-side"/><path class="c-bg"/><path class="c-line"/>';
-    document.body.append($corner);
-  }
-  $corner.setAttribute("width", String(W));
-  $corner.setAttribute("height", String(H));
-  $corner.setAttribute("viewBox", `0 0 ${W} ${H}`);
-  const [side, bg, line] = [...$corner.querySelectorAll("path")];
-  const arcIn = `A${r} ${r} 0 0 1 ${xt - r} ${y}`, arcDown = `A${r} ${r} 0 0 0 ${xs} ${y + r}`;
-  side.setAttribute("d", `M0 0H${xt}V${y - r}${arcIn}H${xs + r}${arcDown}V${H}H0Z`);
-  bg.setAttribute("d", `M${xt} 0H${W}V${H}H${xs}V${y + r}A${r} ${r} 0 0 1 ${xs + r} ${y}H${xt - r}A${r} ${r} 0 0 0 ${xt} ${y - r}Z`);
-  line.setAttribute("d", `M${xt} 0V${y - r}${arcIn}H${xs + r}${arcDown}V${H}M${xt - r} ${y}H${W}`);
-  line.setAttribute("stroke-width", String(h));
-}
 async function applyZoom(z: number) {
   zoom = Math.min(2, Math.max(0.67, z));
   if (zoom === 1) localStorage.removeItem("folio.zoom"); else localStorage.setItem("folio.zoom", String(zoom));
@@ -2411,7 +2376,6 @@ async function applyZoom(z: number) {
   } else {
     (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = String(actual);
   }
-  requestAnimationFrame(drawCorner);
 }
 function stepZoom(dir: 1 | -1 | 0) {
   if (dir === 0) { applyZoom(1); toast("Zoom 100%", 1200); return; }
@@ -2897,7 +2861,6 @@ export async function start() {
   const fullScreen = () => document.body.classList.toggle("fullscreen",
     Math.abs(window.innerWidth - screen.width) < 2 && Math.abs(window.innerHeight - screen.height) < 2);
   window.addEventListener("resize", fullScreen);
-  window.addEventListener("resize", drawCorner);
   fullScreen();
   // Back from another app -- the PDF just opened, File Explorer -- with
   // nothing focused, the keyboard would go nowhere: give it to the note.
