@@ -427,7 +427,7 @@ function renderList() {
   $list.append(el("div", { class: "heading with-btn" },
     el("span", { text: searching ? "Results" : "Notes" }),
     el("button", { class: "icon-btn plain heading-btn", "aria-label": "New note", title: `New note (${MOD}N)`,
-      onClick: newNote }, icon("plus", 14))));
+      onClick: newNote }, icon("plus", 12))));
   if (!rest.length) {
     $list.append(el("div", { class: "none", text: searching ? `No notes match “${S.query}”.` : "No notes yet." }));
   } else if (searching || !S.sidebarFolders) {

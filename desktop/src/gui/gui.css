@@ -85,7 +85,9 @@ body.mac .brand { min-height: calc(51px / var(--zoom, 1)); }
 .heading { font-size: 11px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; color: var(--muted); padding: 10px 8px 4px; }
 /* The Notes heading carries the new-note button at its end. */
 .heading.with-btn { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; padding-bottom: 0; padding-right: 2px; }
-.heading-btn { width: 22px; height: 22px; padding: 0; }
+/* Outlined in a circle, like the count chip, so it reads as a button. */
+.icon-btn.plain.heading-btn { width: 20px; height: 20px; padding: 0; border: 1px solid color-mix(in srgb, var(--muted) 45%, transparent); border-radius: 50%; }
+.icon-btn.plain.heading-btn:hover { color: var(--fg); background: var(--sel); }
 .row {
   display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
   text-align: left; border: 0; border-radius: 6px; padding: 6px 9px; background: transparent;
@@ -111,7 +113,7 @@ body.mac .brand { min-height: calc(51px / var(--zoom, 1)); }
    folds, so they're clipped rather than reflowed, and fade. */
 :root { --rail-w: 46px; }
 .sidebar { overflow: hidden; }
-.sidebar > .search, .sidebar > .list { flex-shrink: 0; width: calc(var(--sidebar-w, 260px) - 25px); }
+.sidebar > .search, .sidebar > .list { flex-shrink: 0; box-sizing: border-box; width: calc(var(--sidebar-w, 260px) - 25px); }
 .sidebar > .list { flex-shrink: 1; }
 body.no-sidebar .sidebar { flex-basis: var(--rail-w); padding-left: 6px; padding-right: 6px; }
 body.no-sidebar .sidebar > .search, body.no-sidebar .sidebar > .list, body.no-sidebar .resizer {
