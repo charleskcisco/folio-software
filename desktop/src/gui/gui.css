@@ -609,3 +609,7 @@ body.gui { background: var(--side); }
 [data-theme="green"] .pane > .doc, [data-theme="green"] .body-row > .empty, [data-theme="green"] .body-row > .panel,
 [data-theme="amber"] .pane > .doc, [data-theme="amber"] .body-row > .empty, [data-theme="amber"] .body-row > .panel {
   box-shadow: inset 0 0 0 1px var(--line); }
+/* The foot buttons' labels fade as the sidebar folds, like the list. */
+body.no-sidebar .foot-btn .label { opacity: 0; }
+body.animate .foot-btn .label { transition: opacity 0.15s ease 0.08s; }
+body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
