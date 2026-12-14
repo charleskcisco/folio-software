@@ -2659,6 +2659,7 @@ APP_STYLE = {
     "":                       "#e0e0e0 bg:#2a2a2a",
     "title":                  "#e0e0e0",
     "status":                 "#777777 bg:#333333",
+    "status.front":           "#e0e0e0 bg:#333333 bold",
     "hint":                   "#777777 bg:#2a2a2a",
     "hint.sep":               "#4a4a4a",
     "accent":                 "#e0af68",
@@ -2706,6 +2707,7 @@ _LIGHT_STYLE = {
     "":                       "#26241f bg:#faf8f3",
     "title":                  "#26241f",
     "status":                 "#5c574e bg:#ece8df",
+    "status.front":           "#26241f bg:#ece8df bold",
     "hint":                   "#6b665c bg:#faf8f3",
     "hint.sep":               "#b0a999",
     "accent":                 "#8a4f0f",
@@ -2746,6 +2748,7 @@ _GREEN_STYLE = {
     "":                       "#16c60c bg:#070c07",
     "title":                  "#16c60c",
     "status":                 "#0e8a0e bg:#0d140d",
+    "status.front":           "#16c60c bg:#0d140d bold",
     "hint":                   "#0e8a0e bg:#070c07",
     "hint.sep":               "#094d09",
     "accent":                 "#2fe02f",
@@ -2786,6 +2789,7 @@ _AMBER_STYLE = {
     "":                       "#ffb000 bg:#0f0a02",
     "title":                  "#ffb000",
     "status":                 "#9c6d08 bg:#1a1305",
+    "status.front":           "#ffb000 bg:#1a1305 bold",
     "hint":                   "#9c6d08 bg:#0f0a02",
     "hint.sep":               "#5c3f05",
     "accent":                 "#ffd75e",
@@ -3632,31 +3636,37 @@ def create_app(storage):
             asyncio.ensure_future(_refresh())
         return c["value"]
 
+    def _tab_label(rec):
+        if "label" not in rec:     # once per tab: titles read the file
+            name = rec["entry"].name.replace("\\", "/").rsplit("/", 1)[-1]
+            if state.list_titles:
+                name = state.note_titles.get(rec["entry"]) or name
+            rec["label"] = name
+        return rec["label"]
+
     def get_status_text():
         if state.notification:
             return [("class:status", f" {state.notification}")]
-        if state.current_entry:
-            if state.show_word_count == 0:
-                words = _counted(0)
-                return [("class:status",
-                         f" {state.current_entry.name}  {words} words")]
-            elif state.show_word_count == 1:
-                paras = _counted(1)
-                return [("class:status",
-                         f" {state.current_entry.name}  {paras} \u00b6")]
-            else:
-                return [("class:status",
-                         f" {state.current_entry.name}")]
-        return [("class:status", "")]
+        if not state.current_entry:
+            return [("class:status", "")]
+        if len(state.tabs) > 1:
+            # Both open notes, in tab order; the one in front bright.
+            out = [("class:status", " ")]
+            for i, rec in enumerate(state.tabs):
+                if i:
+                    out.append(("class:status", "  │  "))
+                out.append(("class:status.front" if i == state.tab_index
+                            else "class:status", _tab_label(rec)))
+        else:
+            out = [("class:status", f" {state.current_entry.name}")]
+        if state.show_word_count == 0:
+            out.append(("class:status", f"  {_counted(0)} words"))
+        elif state.show_word_count == 1:
+            out.append(("class:status", f"  {_counted(1)} \u00b6"))
+        return out
 
-    def get_guide_hint():
-        return [("class:hint", f" ({_key('^g')}) guide ")]
-
-    status_bar = VSplit([
-        Window(FormattedTextControl(get_status_text), height=1, style="class:status"),
-        Window(FormattedTextControl(get_guide_hint), height=1,
-               align=WindowAlign.RIGHT, style="class:status", dont_extend_width=True),
-    ])
+    status_bar = Window(FormattedTextControl(get_status_text), height=1,
+                        style="class:status")
 
     # Ctrl+Tab and Ctrl+1/2 need foot's help (support/foot-keys.ini), so
     # only a deck lists them; in the desktop's classic window it's ^PgUp/Dn.
@@ -3781,30 +3791,7 @@ def create_app(storage):
         _editor_body_cache["container"] = container
         return container
 
-    def get_tab_strip():
-        """The open tabs' names along the top of the editor, the one in
-        front highlighted; only drawn while two are open."""
-        out = [("", " ")]
-        for i, rec in enumerate(state.tabs):
-            if i:
-                out.append(("class:hint.sep", "  │  "))
-            if "label" not in rec:     # once per tab: titles read the file
-                name = rec["entry"].name.replace("\\", "/").rsplit("/", 1)[-1]
-                if state.list_titles:
-                    name = state.note_titles.get(rec["entry"]) or name
-                rec["label"] = name
-            out.append(("class:md.heading" if i == state.tab_index
-                        else "class:hint", rec["label"]))
-        out.append(("class:hint", "    (^PgUp/^PgDn) switch" if _is_desktop()
-                    else "    (^Tab) switch"))
-        return out
-
-    tab_strip = ConditionalContainer(
-        Window(FormattedTextControl(get_tab_strip), height=1),
-        filter=Condition(lambda: len(state.tabs) > 1))
-
     editor_screen = HSplit([
-        tab_strip,
         DynamicContainer(get_editor_body),
         status_bar,
     ])
