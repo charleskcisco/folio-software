@@ -1067,7 +1067,13 @@ class AppState:
         self.internal_clipboard = ""
         self.system_clip_synced = True
         # Options (persisted in config.json)
-        self.show_folders = False
+        # Notes grouped under their folders, as the desktop's sidebar
+        # does (its setting, shared): on unless turned off. Folders closed
+        # this session are remembered until Folio quits.
+        self.group_folders = True
+        self.closed_folders = set()
+        # Set by ^O / ^T: Esc on the list goes back to the note.
+        self.list_return = False
         self.list_titles = False   # list notes by frontmatter title
         self.note_titles = NoteTitles()
         self.bib_details = None    # ((path, mtime_ns), task) for the picker
@@ -2840,7 +2846,7 @@ def create_app(storage):
 
     cfg = _load_config()
     state.pinned_paths = set(cfg.get("pinned", []))
-    state.show_folders = bool(cfg.get("show_folders", False))
+    state.group_folders = cfg.get("sidebar_folders") is not False
     state.list_titles = cfg.get("sidebar_label") == "title"
     scheme = cfg.get("color_scheme", "dark")
     if scheme == "white":           # the desktop's white scheme; nearest here
@@ -3087,7 +3093,7 @@ def create_app(storage):
             preview_buffer.set_document(Document("", 0), bypass_readonly=True)
             return
         path_str = entry_list.items[idx][0]
-        if path_str == "__empty__":
+        if path_str == "__empty__" or path_str.startswith(FOLDER_ROW):
             preview_buffer.set_document(Document("", 0), bypass_readonly=True)
             return
         if _preview_cache["path"] != path_str:
@@ -3126,23 +3132,75 @@ def create_app(storage):
         else:
             pinned = [e for e in filtered if e.name in state.pinned_paths]
             unpinned = [e for e in filtered if e.name not in state.pinned_paths]
-            filtered = pinned + unpinned
-            items = []
-            for e in filtered:
+
+            def row(e, indent="", leaf=False):
                 try:
                     mod = datetime.fromtimestamp(e.modified).strftime(
                         "%Y-%m-%d %H:%M")
                 except (ValueError, TypeError, OSError):
                     mod = ""
                 pin = "* " if e.name in state.pinned_paths else "  "
-                # Display-only: with folders hidden, show just the note
-                # name. Everything keys off the full path, so pin/rename/
-                # delete/open are unaffected.
-                name_part = e.name if state.show_folders else Path(e.name).name
+                # Display-only: everything keys off the full path, so
+                # pin/rename/delete/open are unaffected.
+                name_part = _note_parts(e)[-1] if leaf else e.name.replace("\\", "/")
                 if state.list_titles:
                     name_part = state.note_titles.get(e) or name_part
-                items.append((str(e.path), f"{pin}{name_part}", mod))
+                return (str(e.path), f"{pin}{indent}{name_part}", mod)
+
+            items = [row(e) for e in pinned]
+            if query or not state.group_folders:
+                items += [row(e) for e in unpinned]
+            else:
+                items += _folder_rows(unpinned, row)
             entry_list.set_items(items)
+
+    def _note_parts(e):
+        return e.name.replace("\\", "/").split("/")
+
+    def _folder_rows(entries, row):
+        """Folders first, by name, each a row that opens and closes
+        (Enter, or right / left); then the notes at that level, newest
+        first. As the desktop's sidebar."""
+        tree = {"folders": {}, "notes": []}
+        for e in entries:            # already newest first
+            node = tree
+            for part in _note_parts(e)[:-1]:
+                node = node["folders"].setdefault(part, {"folders": {}, "notes": []})
+            node["notes"].append(e)
+
+        def count(node):
+            return len(node["notes"]) + sum(count(n) for n in node["folders"].values())
+
+        out = []
+
+        def draw(node, path, depth):
+            for name in sorted(node["folders"], key=str.casefold):
+                full = f"{path}/{name}" if path else name
+                sub = node["folders"][name]
+                is_open = full not in state.closed_folders
+                out.append((FOLDER_ROW + full,
+                            f"{'  ' * depth}{'▾' if is_open else '▸'} {name}",
+                            f"{count(sub)} "))
+                if is_open:
+                    draw(sub, full, depth + 1)
+            for e in node["notes"]:
+                out.append(row(e, "  " * depth, leaf=True))
+
+        draw(tree, "", 0)
+        return out
+
+    def _set_folder_open(full, is_open):
+        if is_open:
+            state.closed_folders.discard(full)
+        else:
+            state.closed_folders.add(full)
+        _render_entries(entry_search.text)
+        # Keep the folder's own row selected.
+        for i, it in enumerate(entry_list.items):
+            if it[0] == FOLDER_ROW + full:
+                entry_list.selected_index = i
+                break
+        update_preview()
 
     def refresh_entries(query=""):
         # Full rescan of the vault from disk (the expensive rglob+stat),
@@ -3204,6 +3262,7 @@ def create_app(storage):
             return
         new_tab = new_tab or state.pick_for_tab
         state.pick_for_tab = False
+        state.list_return = False
         if slot is None:
             for i, rec in enumerate(state.tabs):
                 if str(rec["entry"].path) == path_str:
@@ -3280,7 +3339,14 @@ def create_app(storage):
         state.auto_save_task = asyncio.ensure_future(auto_save_loop())
         get_app().invalidate()
 
-    entry_list.on_select = open_entry
+    def _on_list_select(path_str):
+        if path_str.startswith(FOLDER_ROW):
+            full = path_str[len(FOLDER_ROW):]
+            _set_folder_open(full, full in state.closed_folders)
+        else:
+            open_entry(path_str)
+
+    entry_list.on_select = _on_list_select
 
     async def _print_export(path, printers):
         # Ask which printer, then print. .pdf prints directly; .docx is
@@ -3662,7 +3728,9 @@ def create_app(storage):
         if not state.current_entry:
             return [("class:status", "")]
         if len(state.tabs) < 2:
-            return [("class:status", f" {state.current_entry.name} ")]
+            name = (_tab_label(state.tabs[state.tab_index]) if state.tabs
+                    else state.current_entry.name)
+            return [("class:status", f" {name} ")]
         out = [("class:status", " ")]
         for i, rec in enumerate(state.tabs):
             if i:
@@ -4414,8 +4482,18 @@ def create_app(storage):
         elif state.screen == "journal":
             if state.showing_exports:
                 toggle_exports()
-            else:
+            elif not back_to_note():
                 event.app.layout.focus(entry_search.window)
+
+    def back_to_note():
+        """After ^O or ^T: Esc goes back to the note it came from, opening
+        nothing. False if the list wasn't reached that way."""
+        if not (state.list_return and state.tabs):
+            state.list_return = False
+            return False
+        state.pick_for_tab = False
+        open_entry(str(state.tabs[state.tab_index]["entry"].path))
+        return True
 
     @kb.add("c-q")
     def _(event):
@@ -4472,6 +4550,25 @@ def create_app(storage):
         if path_str == "__empty__":
             return None
         return next((e for e in state.entries if str(e.path) == path_str), None)
+
+    def _selected_folder():
+        idx = entry_list.selected_index
+        if state.showing_exports or idx >= len(entry_list.items):
+            return None
+        key = entry_list.items[idx][0]
+        return key[len(FOLDER_ROW):] if key and key.startswith(FOLDER_ROW) else None
+
+    @kb.add("right", filter=entry_list_focused)
+    def _(event):
+        full = _selected_folder()
+        if full is not None:
+            _set_folder_open(full, True)
+
+    @kb.add("left", filter=entry_list_focused)
+    def _(event):
+        full = _selected_folder()
+        if full is not None:
+            _set_folder_open(full, False)
 
     @kb.add("t", filter=entry_list_focused)
     def _(event):
@@ -4641,7 +4738,7 @@ def create_app(storage):
             (None, "Folio"),
             ("vault", f"Directory: {state.storage.vault_dir}"),
             ("folders",
-             f"Show folder names: {'on' if state.show_folders else 'off'}"),
+             f"Group by folder: {'on' if state.group_folders else 'off'}"),
             ("titles",
              f"List notes by: {'title' if state.list_titles else 'file name'}"),
             ("bib", "Bibliography: " + (Path(_load_config().get("bib_file") or "").name
@@ -4687,9 +4784,9 @@ def create_app(storage):
                     return
                 idx = dlg.list.selected_index
                 if choice == "folders":
-                    state.show_folders = not state.show_folders
+                    state.group_folders = not state.group_folders
                     cfg = _load_config()
-                    cfg["show_folders"] = state.show_folders
+                    cfg["sidebar_folders"] = state.group_folders
                     _save_config(cfg)
                     _render_entries(entry_search.text)
                     update_preview()
@@ -4998,7 +5095,8 @@ def create_app(storage):
 
     @kb.add("escape", filter=search_focused, eager=True)
     def _(event):
-        event.app.layout.focus(entry_list.window)
+        if not back_to_note():
+            event.app.layout.focus(entry_list.window)
 
     @kb.add("down", filter=search_focused)
     def _(event):
@@ -5171,9 +5269,11 @@ def create_app(storage):
 
     @kb.add("c-o", filter=is_editor & no_float)
     def _(event):
-        # Open: back to the list to choose a note for this tab (Esc too).
+        # Open: back to the list to choose a note for this tab. Esc there
+        # goes back to this note.
         return_to_journal()
-        show_notification(state, "Choose a note to open.", duration=3.0)
+        state.list_return = True
+        show_notification(state, "Choose a note to open (esc: back).", duration=3.0)
 
     @kb.add("c-t", filter=is_editor & no_float)
     def _(event):
@@ -5182,8 +5282,9 @@ def create_app(storage):
         name = state.current_entry.name if state.current_entry else ""
         return_to_journal()
         state.pick_for_tab = True
+        state.list_return = True
         show_notification(
-            state, f"Choose a note to open beside '{name}'.", duration=4.0)
+            state, f"Choose a note to open beside '{name}' (esc: back).", duration=4.0)
 
     @kb.add("c-g", filter=is_editor & no_float)
     def _(event):
@@ -5806,6 +5907,10 @@ def _run_quietly(app):
                 stream.close()
             except OSError:
                 pass
+
+
+# The id of a folder's row on the note list: never a real path.
+FOLDER_ROW = "\x00folder:"
 
 
 # Keys a terminal can't tell apart from others (Ctrl+Tab is Tab, Ctrl+1 is
