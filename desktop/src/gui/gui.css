@@ -197,7 +197,7 @@ body.mac.no-sidebar:not(.fullscreen) .panes.split .pane:first-child .pane-head {
 .panes { flex: 1; min-width: 0; min-height: 0; display: flex; }
 .panes.column { flex-direction: column; }
 .pane { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.pane > .doc { flex: 1; min-height: 0; }
+.pane > .doc-panel { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .pane-head { display: none; }
 /* A pane's tab row matches the toolbar it replaces. */
 .panes.split .pane-head {
@@ -593,7 +593,7 @@ body.gui { background: var(--side); }
 .toolbar, .panes.split .pane-head { border-bottom: 0; }
 .status { border-top: 0; }
 .body-row { gap: 6px; padding-right: 6px; }
-.pane > .doc, .body-row > .empty, .body-row > .panel {
+.pane > .doc-panel, .body-row > .empty, .body-row > .panel {
   background: var(--bg); border-radius: 10px; }
 .body-row > .panel { border-left: 0; }
 .pane-divider { width: 6px; background: transparent; }
@@ -606,10 +606,22 @@ body.gui { background: var(--side); }
 .tab:hover:not(.on) { background: color-mix(in srgb, var(--bg) 55%, transparent); }
 /* Green and amber: the frame and the page are almost the same near-black,
    so there the panels also take a faint outline. */
-[data-theme="green"] .pane > .doc, [data-theme="green"] .body-row > .empty, [data-theme="green"] .body-row > .panel,
-[data-theme="amber"] .pane > .doc, [data-theme="amber"] .body-row > .empty, [data-theme="amber"] .body-row > .panel {
+[data-theme="green"] .pane > .doc-panel, [data-theme="green"] .body-row > .empty, [data-theme="green"] .body-row > .panel,
+[data-theme="amber"] .pane > .doc-panel, [data-theme="amber"] .body-row > .empty, [data-theme="amber"] .body-row > .panel {
   box-shadow: inset 0 0 0 1px var(--line); }
 /* The foot buttons' labels fade as the sidebar folds, like the list. */
 body.no-sidebar .foot-btn .label { opacity: 0; }
 body.animate .foot-btn .label { transition: opacity 0.15s ease 0.08s; }
 body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
+/* Scrolling surfaces fade out at an edge where there is more to scroll,
+   rather than cutting text off hard. fadeEdges() in app.ts sets
+   .more-above / .more-below as they scroll and resize. */
+.doc, .list, .trash-list {
+  --fade-top: 0px; --fade-bottom: 0px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
+          mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
+}
+.more-above { --fade-top: 28px; }
+.more-below { --fade-bottom: 28px; }
+.list.more-above, .trash-list.more-above { --fade-top: 18px; }
+.list.more-below, .trash-list.more-below { --fade-bottom: 18px; }

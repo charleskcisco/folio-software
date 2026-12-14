@@ -514,7 +514,9 @@ function makePane(): Pane {
   const $tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Open notes", hidden: true,
     "data-tauri-drag-region": "" });
   const head = el("div", { class: "pane-head", "data-tauri-drag-region": "" });
-  const root = el("section", { class: "pane" }, head, $editorWrap);
+  // The panel (its colour and rounded corners) wraps the scrolling doc, so
+  // the doc's edges can fade without fading the panel's own.
+  const root = el("section", { class: "pane" }, head, el("div", { class: "doc-panel" }, $editorWrap));
   const p: Pane = { root, head, $tabs, $editorWrap, $details, editor, tabs: [], active: -1 };
   // Clicking or tabbing into a pane makes it the one commands act on.
   root.addEventListener("pointerdown", () => focusPane(p), true);
@@ -2374,6 +2376,28 @@ const ZOOMS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 // better on a laptop than the full size did.
 const BASE_ZOOM = 0.9;
 let zoom = Number(localStorage.getItem("folio.zoom")) || 1;
+/** Marks a scrolling surface with whether more lies above or below, so
+ *  its edges fade only where text runs on (see gui.css). */
+const FADE_SEL = ".doc, .list, .trash-list";
+function fadeEdges(e: Element) {
+  const more = e.scrollHeight - e.clientHeight > 1;
+  e.classList.toggle("more-above", more && e.scrollTop > 1);
+  e.classList.toggle("more-below", more && e.scrollTop + e.clientHeight < e.scrollHeight - 1);
+}
+document.addEventListener("scroll", (ev) => {
+  const t = ev.target;
+  if (t instanceof Element && t.matches(FADE_SEL)) fadeEdges(t);
+}, true);
+const fadeObserver = new ResizeObserver((entries) => entries.forEach((en) => fadeEdges(en.target)));
+const fadeWatched = new WeakSet<Element>();
+function watchFades() {
+  document.querySelectorAll(FADE_SEL).forEach((e) => {
+    if (!fadeWatched.has(e)) { fadeWatched.add(e); fadeObserver.observe(e); if (e.firstElementChild) fadeObserver.observe(e.firstElementChild); }
+    fadeEdges(e);
+  });
+}
+new MutationObserver(() => requestAnimationFrame(watchFades)).observe(document.body, { childList: true, subtree: true });
+
 async function applyZoom(z: number) {
   zoom = Math.min(2, Math.max(0.67, z));
   if (zoom === 1) localStorage.removeItem("folio.zoom"); else localStorage.setItem("folio.zoom", String(zoom));
