@@ -1084,6 +1084,12 @@ class AppState:
         self.bib_mtime: float = 0.0
         self.bib_error: str = ""
         self.pinned_paths: set[str] = set()
+        # Up to two notes open as tabs. The active one lives in the
+        # editor; the other keeps its text, cursor and undo history here
+        # (saved to disk when it was left). tab_index is the active one,
+        # also while the list is showing.
+        self.tabs: list[dict] = []
+        self.tab_index = 0
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -2954,7 +2960,7 @@ def create_app(storage):
         S = ("class:hint.sep", "  ·  ")
         return [
             ("class:hint", " (/) search  (e) exports  (o) options"), S,
-            ("class:hint", "(c) copy  (d) delete  (n) new  (p) pin  (r) rename"),
+            ("class:hint", "(c) copy  (d) delete  (n) new  (p) pin  (r) rename  (t) tab"),
         ]
 
     def _exports_action_hints():
@@ -3063,7 +3069,7 @@ def create_app(storage):
     def _browser_footer_hints_narrow():
         return [
             ("class:hint", " (/) search"), _sep(),
-            ("class:hint", "(c) copy  (d) delete  (n) new  (p) pin  (r) rename"),
+            ("class:hint", "(c) copy  (d) delete  (n) new  (p) pin  (r) rename  (t) tab"),
         ]
 
     def _exports_footer_hints_narrow():
@@ -3226,9 +3232,26 @@ def create_app(storage):
     refresh_entries()
     update_preview()
 
-    def open_entry(path_str):
+    MAX_TABS = 2
+
+    def open_entry(path_str, new_tab=False, slot=None):
+        """Open a note in the editor: in the active tab, or with new_tab
+        beside it (replacing the other tab once two are open). A note
+        already open in a tab is switched to, cursor and all."""
         if path_str == "__empty__":
             return
+        if slot is None:
+            for i, rec in enumerate(state.tabs):
+                if str(rec["entry"].path) == path_str:
+                    switch_to_tab(i)
+                    return
+            if not state.tabs:
+                slot = 0
+            elif new_tab:
+                slot = (len(state.tabs) if len(state.tabs) < MAX_TABS
+                        else 1 - state.tab_index)
+            else:
+                slot = min(state.tab_index, len(state.tabs) - 1)
         path = Path(path_str)
         # Find the entry by path
         entry = None
@@ -3257,6 +3280,12 @@ def create_app(storage):
                    else "not UTF-8 text"), duration=6.0)
             return
         state.current_entry = entry
+        rec = {"entry": entry, "document": None}
+        if slot < len(state.tabs):
+            state.tabs[slot] = rec
+        else:
+            state.tabs.append(rec)
+        state.tab_index = slot
         state.editor_dirty = False
         # The note as found, before any editing: this is what catches a
         # change made in Obsidian or synced from another device, and it
@@ -3693,6 +3722,7 @@ def create_app(storage):
         ("⌘←→", "Line start/end"), ("⇧⌘", "+arrow: select"),
     ] if _mod() == "⌘" else []) + [
         ("^w", "Word/¶/off"),
+        ("^pg", "Switch tab"),
         ("↵", "Continue list"),
         ("^g", "Keybindings"),
     ] + ([] if _is_desktop() else [
@@ -3786,7 +3816,29 @@ def create_app(storage):
         _editor_body_cache["container"] = container
         return container
 
+    def get_tab_strip():
+        """The open tabs' names along the top of the editor, the one in
+        front highlighted; only drawn while two are open."""
+        out = [("", " ")]
+        for i, rec in enumerate(state.tabs):
+            if i:
+                out.append(("class:hint.sep", "  │  "))
+            if "label" not in rec:     # once per tab: titles read the file
+                name = rec["entry"].name.replace("\\", "/").rsplit("/", 1)[-1]
+                if state.list_titles:
+                    name = state.note_titles.get(rec["entry"]) or name
+                rec["label"] = name
+            out.append(("class:md.heading" if i == state.tab_index
+                        else "class:hint", rec["label"]))
+        out.append(("class:hint", "    (^PgUp/^PgDn) switch"))
+        return out
+
+    tab_strip = ConditionalContainer(
+        Window(FormattedTextControl(get_tab_strip), height=1),
+        filter=Condition(lambda: len(state.tabs) > 1))
+
     editor_screen = HSplit([
+        tab_strip,
         DynamicContainer(get_editor_body),
         status_bar,
     ])
@@ -4012,7 +4064,10 @@ def create_app(storage):
             show_notification(state, "Saved.")
         return True
 
-    def return_to_journal():
+    def _leave_note():
+        """Save the open note on the way out of it (to the list or the
+        other tab) and keep its place in its tab. Returns a message if
+        it had to go to a conflict copy instead."""
         conflict_msg = None
         if state.current_entry and _disk_changed():
             # Never force-overwrite and never drop the buffer on the way
@@ -4027,6 +4082,96 @@ def create_app(storage):
             # records, so each session's last text is in the history.
             if state.current_entry:
                 state.storage.snapshot(state.current_entry, editor_area.text)
+        if state.current_entry and state.tab_index < len(state.tabs):
+            buf = editor_area.buffer
+            state.tabs[state.tab_index].update(
+                entry=state.current_entry, document=buf.document,
+                undo=list(buf._undo_stack), redo=list(buf._redo_stack),
+                mtime=state.editor_disk_mtime)
+        if state.auto_save_task:
+            state.auto_save_task.cancel()
+            state.auto_save_task = None
+        if state.show_find_panel and state.find_panel:
+            state.last_find_query = state.find_panel.search_buf.text
+        state.show_find_panel = False
+        state.show_spell_panel = False
+        return conflict_msg
+
+    def switch_to_tab(i):
+        """Show tab i: as it was left if its file hasn't changed since,
+        else fresh from disk. A tab whose note has gone is closed."""
+        rec = state.tabs[i]
+        entry = rec["entry"]
+        try:
+            mtime = entry.path.stat().st_mtime
+        except OSError:
+            del state.tabs[i]
+            state.tab_index = 0
+            show_notification(
+                state, f"'{entry.name}' is no longer in the notes folder"
+                " — its tab is closed.", duration=5.0)
+            if state.screen == "editor" and not state.tabs:
+                return_to_journal()
+            return
+        if rec.get("document") is None or rec.get("mtime") != mtime:
+            open_entry(str(entry.path), slot=i)
+            return
+        state.tab_index = i
+        state.current_entry = entry
+        buf = editor_area.buffer
+        buf.reset(document=rec["document"])
+        buf._undo_stack = list(rec.get("undo") or [])
+        buf._redo_stack = list(rec.get("redo") or [])
+        state.editor_dirty = False
+        state.editor_disk_mtime = mtime
+        state.save_overwrite_pending = 0.0
+        state.autosave_conflict_notified = False
+        state.screen = "editor"
+        get_app().layout.focus(editor_area.window)
+        if state.auto_save_task:
+            state.auto_save_task.cancel()
+        state.auto_save_task = asyncio.ensure_future(auto_save_loop())
+        get_app().invalidate()
+
+    def switch_tab():
+        if len(state.tabs) < 2:
+            show_notification(
+                state, "Only one note is open — (t) on the list opens"
+                " another beside it.", duration=4.0)
+            return
+        msg = _leave_note()
+        switch_to_tab(1 - state.tab_index)
+        if msg:
+            show_notification(state, msg, duration=6.0)
+
+    def close_tab():
+        """Close the note in front: the other tab comes forward, or with
+        none, back to the list."""
+        if len(state.tabs) < 2:
+            return_to_journal()
+            state.tabs = []
+            state.tab_index = 0
+            return
+        msg = _leave_note()
+        del state.tabs[state.tab_index]
+        state.tab_index = 0
+        switch_to_tab(0)
+        if msg:
+            show_notification(state, msg, duration=6.0)
+
+    def _tabs_follow_rename(old_path, new_entry):
+        for rec in state.tabs:
+            if rec["entry"].path == old_path:
+                rec["entry"] = new_entry
+
+    def _tabs_forget(path):
+        before = len(state.tabs)
+        state.tabs = [r for r in state.tabs if r["entry"].path != path]
+        if len(state.tabs) != before:
+            state.tab_index = 0
+
+    def return_to_journal():
+        conflict_msg = _leave_note()
         edited = state.current_entry
         # Clear any lingering editor notification (e.g. the "press esc
         # again" prompt) so it doesn't carry onto the journal status line.
@@ -4038,13 +4183,6 @@ def create_app(storage):
             # Shown on the journal status line (after the clear above, so
             # it isn't wiped with the stale editor notifications).
             show_notification(state, conflict_msg, duration=6.0)
-        if state.auto_save_task:
-            state.auto_save_task.cancel()
-            state.auto_save_task = None
-        if state.show_find_panel and state.find_panel:
-            state.last_find_query = state.find_panel.search_buf.text
-        state.show_find_panel = False
-        state.show_spell_panel = False
         state.screen = "journal"
         state.current_entry = None
         state.showing_exports = False
@@ -4364,6 +4502,20 @@ def create_app(storage):
             return None
         return next((e for e in state.entries if str(e.path) == path_str), None)
 
+    @kb.add("t", filter=entry_list_focused)
+    def _(event):
+        # Open the highlighted note in a tab beside the one already open.
+        if state.showing_exports:
+            return
+        entry = _selected_entry()
+        if entry:
+            open_entry(str(entry.path), new_tab=True)
+
+    @kb.add("c-pagedown", filter=is_editor & no_float)
+    @kb.add("c-pageup", filter=is_editor & no_float)
+    def _(event):
+        switch_tab()
+
     @kb.add("r", filter=entry_list_focused)
     def _(event):
         if state.showing_exports:
@@ -4377,7 +4529,8 @@ def create_app(storage):
                               initial="", ok_text="Rename")
             new_name = await show_dialog_as_float(state, dlg)
             if new_name:
-                state.storage.rename_entry(entry, new_name)
+                renamed = state.storage.rename_entry(entry, new_name)
+                _tabs_follow_rename(entry.path, renamed)
                 refresh_entries(entry_search.text)
                 update_preview()
                 show_notification(state, f"Renamed to '{new_name}'.")
@@ -4443,6 +4596,7 @@ def create_app(storage):
             ok = await show_dialog_as_float(state, dlg)
             if ok:
                 state.storage.delete_entry(entry)
+                _tabs_forget(entry.path)
                 refresh_entries(entry_search.text)
                 update_preview()
                 show_notification(state, "Moved to .trash.")
@@ -5218,6 +5372,10 @@ def create_app(storage):
                     ("Spell check", "Check spelling", cmd_spell_check),
                     ("Version history", "Earlier versions", cmd_version_history),
                 ]
+                if len(state.tabs) > 1:
+                    cmds += [("Close tab", "Keep the other note", close_tab),
+                             ("Switch tab", "^PgUp/^PgDn", switch_tab)]
+                    cmds.sort(key=lambda c: c[0])
             else:
                 cmds = [
                     ("Exports", "Toggle exports", toggle_exports),
