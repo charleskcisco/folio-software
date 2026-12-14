@@ -1677,6 +1677,17 @@ const layers: Layer[] = [];
 
 /** Show a dialog. One opened from another -- a confirmation from Settings
  *  -- goes on top, and closing it brings back the one beneath. */
+/** Moves a dialog's contents into a scrolling body inside it, so a long
+ *  dialog's text can fade at its edges (see fadeEdges) while the dialog's
+ *  own rounded edges stay put. */
+function scrollBody(dialog: HTMLElement): HTMLElement {
+  const body = el("div", { class: "dialog-body" });
+  body.append(...dialog.childNodes);
+  dialog.append(body);
+  dialog.classList.add("scrolls");
+  return dialog;
+}
+
 function overlay(content: HTMLElement, opts: { top?: boolean; modal?: boolean } = {}): () => void {
   const o = document.getElementById("overlay")!;
   const layer: Layer = { content, top: !!opts.top, modal: !!opts.modal };
@@ -2381,7 +2392,7 @@ const BASE_ZOOM = 0.9;
 let zoom = Number(localStorage.getItem("folio.zoom")) || 1;
 /** Marks a scrolling surface with whether more lies above or below, so
  *  its edges fade only where text runs on (see gui.css). */
-const FADE_SEL = ".doc, .list, .trash-list";
+const FADE_SEL = ".doc, .list, .trash-list, .dialog-body, .palette-list";
 function fadeEdges(e: Element) {
   const more = e.scrollHeight - e.clientHeight > 1;
   e.classList.toggle("more-above", more && e.scrollTop > 1);
@@ -2747,7 +2758,7 @@ async function openSettings() {
   const engines: [string, string][] = [["typst", "Typst"]];
   if (S.tools.libreoffice || S.pdfEngine === "libreoffice") engines.push(["libreoffice", "LibreOffice"]);
 
-  const close = overlay(el("div", { class: "dialog wide settings", role: "dialog", "aria-label": "Settings" },
+  const close = overlay(scrollBody(el("div", { class: "dialog wide settings", role: "dialog", "aria-label": "Settings" },
     el("h2", { text: "Settings" }),
     updateRow(),
     el("h3", { text: "General" }),
@@ -2811,7 +2822,7 @@ async function openSettings() {
     exportFontRow(),
     el("h3", { text: "Hotkeys" }),
     hotkeyRows(),
-    el("div", { class: "row-btns end" }, el("button", { class: "btn", text: "Done", onClick: () => close() }))));
+    el("div", { class: "row-btns end" }, el("button", { class: "btn", text: "Done", onClick: () => close() })))));
 }
 
 // ── Closing and quitting: save first ────────────────────────────────────
