@@ -642,3 +642,19 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 .tab-nav-btn { width: 24px; height: 24px; }
 .tab-nav-btn.back svg { transform: scaleX(-1); }
 .tab-nav-btn:disabled { opacity: 0.35; cursor: default; background: transparent; }
+
+/* No note open: outlined pills, each naming its key. */
+.empty { gap: 12px; }
+.empty-pill {
+  display: flex; align-items: center; gap: 12px; min-width: 200px; box-sizing: border-box;
+  padding: 9px 10px 9px 16px; border-radius: 999px; border: 1px solid var(--chip-line);
+  background: transparent; color: var(--fg); font-size: 15px; text-align: left;
+}
+.empty-pill svg { color: var(--muted); flex: none; }
+.empty-pill .label { flex: 1; }
+.empty-pill kbd {
+  font: inherit; font-size: 12.5px; color: var(--muted); background: color-mix(in srgb, var(--fg) 9%, transparent);
+  border-radius: 999px; padding: 3px 9px;
+}
+.empty-pill:hover { background: var(--sel); }
+.empty-pill:hover svg, .empty-pill:hover kbd { color: var(--fg); }

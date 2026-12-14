@@ -131,6 +131,7 @@ const ICON = {
   check: '<path d="M5 12l5 5L20 7"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
   terminal: '<path d="M5 7l5 5-5 5M12 18h7"/>',
+  compose: '<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/>',
 };
 function icon(name: keyof typeof ICON, size = 16): SVGElement {
   const wrap = document.createElement("span");
@@ -282,9 +283,13 @@ function buildLayout() {
   $divider = paneDivider();
   $tabSlot.append(cur.$tabs);
   $panel = el("aside", { class: "panel", hidden: true });
+  // With no note open: the two ways in, each with its key.
+  const pill = (ic: keyof typeof ICON, label: string, key: string, run: () => void) =>
+    el("button", { class: "empty-pill", onClick: run }, icon(ic, 18),
+      el("span", { class: "label", text: label }), el("kbd", { text: formatCombo(key) }));
   const empty = el("div", { class: "empty" },
-    el("p", { text: "Choose a note, or make a new one." }),
-    el("button", { class: "btn", onClick: newNote, text: `New note` }));
+    pill("compose", "New note", "Mod+N", newNote),
+    pill("search", "Open a note", "Mod+T", quickOpen));
   $status = el("footer", { class: "status" });
   $main = el("main", { class: "main" }, toolbar, $banner, $findBar,
     el("div", { class: "body-row" }, $panes, empty, $panel), $status);
