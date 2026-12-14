@@ -469,8 +469,6 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .spell-head .btn { border-radius: 999px; height: 26px; flex: none; }
 
 /* Exports */
-.exports { flex: 1; overflow: auto; padding: 26px 24px; }
-.exports h1 { font: 600 28px var(--display); margin: 0 0 14px; }
 .export-row, .trash-row {
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; margin-bottom: 6px;
   border: 1px solid var(--line); border-radius: 9px; background: var(--panel); max-width: 760px;
@@ -491,6 +489,11 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .palette:focus, .dialog:focus { outline: none; }
 .dialog { max-width: 420px; padding: 20px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; }
 .dialog.wide { max-width: 560px; }
+/* Exports: one line per file, the name shortened to fit. */
+.dialog.exports-dialog { max-width: 720px; }
+.export-list .export-row { flex-wrap: nowrap; }
+.export-list .export-row .name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.export-list .export-row > :not(.name) { flex: none; }
 .dialog h2 { margin: 0; font: 600 20px var(--display); }
 .dialog h2.with-icon { display: flex; align-items: center; gap: 10px; font: 600 16px inherit; }
 .dialog h2.with-icon svg { color: var(--accent); }

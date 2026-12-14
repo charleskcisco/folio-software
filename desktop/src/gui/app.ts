@@ -29,7 +29,7 @@ const svc = new Service();
 const S = {
   notes: [] as Note[],
   query: "",
-  view: "empty" as "empty" | "editor" | "exports",
+  view: "empty" as "empty" | "editor",
   panel: "" as "" | "history" | "spell",
   detailsOpen: false,
   detailsMode: "form" as "form" | "yaml",
@@ -212,7 +212,7 @@ function shortDate(epochSecs: number): string {
 let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: HTMLElement,
   $panes: HTMLElement, $divider: HTMLElement, $tabSlot: HTMLElement,
   $toolbar: HTMLElement, $toolbarEnd: HTMLElement, $settingsBtn: HTMLElement,
-  $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement, $exportsView: HTMLElement,
+  $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement,
   $findBar: HTMLElement;
 
 function buildLayout() {
@@ -266,13 +266,12 @@ function buildLayout() {
   $divider = paneDivider();
   $tabSlot.append(cur.$tabs);
   $panel = el("aside", { class: "panel", hidden: true });
-  $exportsView = el("div", { class: "exports", hidden: true });
   const empty = el("div", { class: "empty" },
     el("p", { text: "Choose a note, or make a new one." }),
     el("button", { class: "btn", onClick: newNote, text: `New note` }));
   $status = el("footer", { class: "status" });
   $main = el("main", { class: "main" }, toolbar, $banner, $findBar,
-    el("div", { class: "body-row" }, $panes, $exportsView, empty, $panel), $status);
+    el("div", { class: "body-row" }, $panes, empty, $panel), $status);
   document.body.append(sidebar, $main,
     el("div", { id: "overlay", hidden: true }),
     el("div", { id: "toast", role: "status", hidden: true }));
@@ -330,7 +329,6 @@ function sidebarResizer(): HTMLElement {
 function setView(view: typeof S.view) {
   S.view = view;
   $panes.hidden = view !== "editor";
-  $exportsView.hidden = view !== "exports";
   ($main.querySelector(".empty") as HTMLElement).hidden = view !== "empty";
   $panel.hidden = view !== "editor" || !S.panel;
   placeChrome();
@@ -884,11 +882,6 @@ function cycleTab(step: number) {
 }
 
 /** Leave the shown note before showing something else in its place. */
-async function leaveNote(): Promise<boolean> {
-  if (!doc) return true;
-  return doc.conflict || (await save());
-}
-
 async function save(force = false): Promise<boolean> {
   if (!doc) return false;
   return saveDoc(doc, currentText(), force);
@@ -1424,7 +1417,6 @@ function setField(key: string, value: string, redraw = false) {
 
 function renderStatus() {
   $status.innerHTML = "";
-  if (S.view === "exports") { $status.append(el("span", { text: "Exported files" })); return; }
   if (!doc) return;
   const state = doc.conflict ? "Changed on disk" : doc.saving ? "Saving…"
     : currentText() === doc.saved ? "Saved" : "Edited";
@@ -1438,8 +1430,8 @@ function renderStatus() {
 }
 
 function renderCrumb() {
-  // The tabs name the notes; the crumb names anything else on show.
-  $crumb.textContent = S.view === "exports" ? "Exports" : "";
+  // The tabs name the notes; nothing else takes the editor's place now.
+  $crumb.textContent = "";
   if (panes.length) renderTabs();
 }
 
@@ -2200,32 +2192,38 @@ function exported(path: string, note = "") {
   open.focus();
 }
 
+// Exports open as a dialog over the note, as Trash does: not a page in
+// the editor's place, which looked like a tab but didn't act like one.
 async function showExports() {
-  if (!(await leaveNote())) return;
-  stashActive();
-  setView("exports");
-  renderList();
-  const files = await svc.call<{ path: string; name: string; kind: string; modified: number }[]>("exports.list");
-  $exportsView.innerHTML = "";
-  $exportsView.append(el("h1", { text: "Exports" }));
-  if (!files.length) $exportsView.append(el("p", { class: "muted", text: "Nothing exported yet." }));
-  for (const f of files) {
-    $exportsView.append(el("div", { class: "export-row" },
-      el("span", { class: "badge", text: f.kind === "DOCX" ? "WORD" : f.kind }),
-      el("span", { class: "name", text: f.name }),
-      el("span", { class: "muted", text: shortDate(f.modified) }),
-      el("button", { class: "btn quiet small", text: "Open", onClick: () => svc.call("files.open", { path: f.path }) }),
-      el("button", { class: "btn quiet small", text: `Show in ${isMac ? "Finder" : "File Explorer"}`,
-        onClick: () => svc.call("files.reveal", { path: f.path }) }),
-      el("button", { class: "icon-btn plain", "aria-label": `Move ${f.name} to the trash`,
-        title: "Move to Trash", onClick: async () => {
-          try {
-            await svc.call("exports.trash", { path: f.path });
-            toast(`Moved “${f.name}” to the trash.`);
-            showExports();
-          } catch (e) { fail(e); }
-        } }, icon("trash", 15))));
-  }
+  const list = el("div", { class: "trash-list export-list" });
+  const draw = async () => {
+    const files = await svc.call<{ path: string; name: string; kind: string; modified: number }[]>("exports.list");
+    list.innerHTML = "";
+    if (!files.length) list.append(el("p", { class: "muted", text: "Nothing exported yet." }));
+    for (const f of files) {
+      list.append(el("div", { class: "export-row" },
+        el("span", { class: "badge", text: f.kind === "DOCX" ? "WORD" : f.kind }),
+        el("span", { class: "name", text: f.name, title: f.name }),
+        el("span", { class: "muted", text: shortDate(f.modified) }),
+        el("button", { class: "btn quiet small", text: "Open", onClick: () => svc.call("files.open", { path: f.path }).catch(fail) }),
+        el("button", { class: "btn quiet small", text: `Show in ${isMac ? "Finder" : "File Explorer"}`,
+          onClick: () => svc.call("files.reveal", { path: f.path }).catch(fail) }),
+        el("button", { class: "icon-btn plain", "aria-label": `Move ${f.name} to the trash`,
+          title: "Move to Trash", onClick: async () => {
+            try {
+              await svc.call("exports.trash", { path: f.path });
+              toast(`Moved “${f.name}” to the trash.`);
+              await draw();
+            } catch (e) { fail(e); }
+          } }, icon("trash", 15))));
+    }
+  };
+  try { await draw(); } catch (e) { fail(e); return; }
+  const close = overlay(el("div", { class: "dialog wide exports-dialog", role: "dialog", "aria-label": "Exports" },
+    el("h2", { text: "Exports" }),
+    el("p", { class: "muted small", text: "PDFs and Word documents made from your notes, newest first." }), list,
+    el("div", { class: "row-btns end" },
+      el("button", { class: "btn", text: "Done", onClick: () => close() }))));
 }
 
 async function showTrash() {
@@ -2247,7 +2245,7 @@ async function showTrash() {
   };
   draw(files);
   const close = overlay(el("div", { class: "dialog wide", role: "dialog", "aria-label": "Trash" },
-    el("h2", { text: "Trash" }), el("p", { class: "muted small", text: "Shared with Obsidian’s .trash folder." }), list,
+    el("h2", { text: "Trash" }), list,
     el("div", { class: "row-btns end" },
       el("button", { class: "btn quiet", text: "Empty trash", onClick: async () => {
         close();

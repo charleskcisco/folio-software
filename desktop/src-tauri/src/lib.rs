@@ -278,6 +278,8 @@ fn note_place(w: &tauri::Window) {
     if maximized {
         if let Some(p) = place.as_mut() {
             p.maximized = true;
+            drop(place);
+            save_place_soon();
         }
         return;
     }
@@ -290,6 +292,22 @@ fn note_place(w: &tauri::Window) {
         width: size.width as f64 / scale,
         height: size.height as f64 / scale,
         maximized: false,
+    });
+    drop(place);
+    save_place_soon();
+}
+
+/// Save half a second after the window stops moving, so a crash or a
+/// force-quit doesn't lose it; one write per pause, not one per event.
+fn save_place_soon() {
+    static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        PENDING.store(false, Ordering::SeqCst);
+        save_place();
     });
 }
 
