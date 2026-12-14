@@ -3658,7 +3658,7 @@ def create_app(storage):
 
     _KB_ALL = _keys([
         ("esc", "Folio"), ("^p", "Commands"), ("^q", "Quit"), ("^s", "Save"),
-        ("^b", "Bold"), ("^i", "Italic"), ("^n", "Footnote"), ("^r", "Cite"),
+        ("^b", "Bold"), ("^i", "Italic"), ("^k", "Footnote"), ("^r", "Cite"),
         ("^f", "Find/Replace"), ("^l", "Outline"), ("^z", "Undo"),
         ("^y", "Redo"), ("^o", "Open note"), ("^t", "Open in tab"),
         ("^w", "Close tab"), ("^pg", "Switch tab"),
@@ -3666,7 +3666,7 @@ def create_app(storage):
     _KB_SECTIONS = [
         _keys([("esc", "Folio"),
                ("^p", "Commands"), ("^q", "Quit"), ("^s", "Save")]),
-        _keys([("^b", "Bold"), ("^i", "Italic"), ("^n", "Footnote"),
+        _keys([("^b", "Bold"), ("^i", "Italic"), ("^k", "Footnote"),
                ("^r", "Cite"), ("^f", "Find/Replace")]),
         _keys([("^l", "Outline"), ("^z", "Undo"), ("^y", "Redo")]),
         _keys([("^o", "Open note"), ("^t", "Open in tab"),
@@ -5134,6 +5134,9 @@ def create_app(storage):
     def _(event):
         do_italic()
 
+    # Footnote: ^K. (While Find is open, ^K is its "next match".) ^N
+    # still works too, for hands that learned it.
+    @kb.add("c-k", filter=editor_focused & ~find_panel_open)
     @kb.add("c-n", filter=editor_focused)
     def _(event):
         do_footnote()
@@ -5335,7 +5338,7 @@ def create_app(storage):
                 cmds = [
                     ("Export", "Export document", cmd_export),
                     ("Find", "^F", cmd_find),
-                    ("Insert blank footnote", "^N", do_footnote),
+                    ("Insert blank footnote", "^K", do_footnote),
                     ("Insert frontmatter", "YAML frontmatter", do_insert_frontmatter),
                     ("Insert citation", "^R", cmd_cite),
                     ("Insert table", "Columns and rows", do_insert_table),

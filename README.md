@@ -178,7 +178,7 @@ This functionality mirrors two Obsidian plugins that I designed for my own perso
 | Ctrl+G   | Toggle keybindings panel             |
 | Ctrl+I   | Italic                               |
 | Ctrl+L   | Outline (jump to a heading)          |
-| Ctrl+N   | Insert blank footnote (`^[]`)        |
+| Ctrl+K   | Insert blank footnote (`^[]`)        |
 | Ctrl+O   | Open another note (back to the list) |
 | Ctrl+P   | Command palette                      |
 | Ctrl+R   | Insert citation (@citekey, or ctrl+f / ctrl+t / ctrl+b for a footnote, short note or bibliography entry) |
