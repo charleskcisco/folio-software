@@ -27,6 +27,7 @@ const svc = new Service();
 // ── State ────────────────────────────────────────────────────────────────
 
 const S = {
+  markdownRef: "",
   notes: [] as Note[],                    // the sidebar's list: filtered while searching
   allNotes: [] as Note[],                 // every note, whatever the search
   query: "",
@@ -289,7 +290,7 @@ function buildLayout() {
       el("span", { class: "label", text: label }), el("kbd", { text: formatCombo(key) }));
   const empty = el("div", { class: "empty" },
     pill("compose", "New note", "Mod+N", newNote),
-    pill("search", "Open a note", "Mod+T", quickOpen));
+    pill("search", "Open a note", "Mod+O", () => quickOpen("here")));
   $status = el("footer", { class: "status" });
   $main = el("main", { class: "main" }, toolbar, $banner, $findBar,
     el("div", { class: "body-row" }, $panes, empty, $panel), $status);
@@ -1123,16 +1124,75 @@ function dragTab(from: Pane, i: number, tab: HTMLElement, down: PointerEvent) {
 }
 
 /** Pick a note to open in a new tab. */
-function quickOpen() {
+/** Pick a note to open: in the tab in front (⌘O), or a new one (⌘T). */
+function quickOpen(where: "here" | "tab" = "tab") {
+  if (!cur.tabs.length) where = "tab";
+  const what = where === "tab" ? "Open a note in a new tab" : "Open a note";
   picker<Note>({
-    label: "Open in a new tab", placeholder: "Open a note in a new tab", empty: "No notes yet.",
+    label: what, placeholder: what, empty: "No notes yet.",
     items: S.allNotes.map((n) => ({
       label: (S.sidebarLabel === "title" && n.title) || n.name,
       hint: shortDate(n.modified),
       search: `${n.title ?? ""} ${n.name}`,
-      run: () => openNote(n.path, "tab"),
+      run: () => openNote(n.path, where),
     })),
   });
+}
+
+/** Every key, grouped, as this computer spells them: the note commands
+ *  and app actions with their current (perhaps rebound) keys, then the
+ *  fixed ones. Palette > Keybindings, or ⌘G as ^G on the deck. */
+function showKeyGuide() {
+  const k = (c: string) => formatCombo(c);
+  const bound = (id: string) => keyFor(id);
+  const live = bindables().filter((c) => !c.when || c.when());
+  const named = (ids: string[]) => live.filter((c) => ids.includes(c.id) && bound(c.id))
+    .map((c) => [k(bound(c.id)), c.label] as [string, string]);
+  const others = live.filter((c) => bound(c.id) && !["find", "outline", "citation", "footnote", "keys",
+    "sidebar", "back", "forward"].includes(c.id)).map((c) => [k(bound(c.id)), c.label] as [string, string]);
+  const groups: [string, [string, string][]][] = [
+    ["Writing", [
+      [k("Mod+B"), "Bold"], [k("Mod+I"), "Italic"], ...named(["footnote", "citation"]),
+      [k("Mod+Z"), "Undo"], [k(isMac ? "Mod+Shift+Z" : "Mod+Y"), "Redo"],
+      [k("Mod+Up") + " " + k("Mod+Down"), "Top / bottom of the note"],
+    ]],
+    ["The note", [
+      [k("Mod+P"), "Commands"], [k("Mod+S"), "Save"], ...named(["find", "outline"]),
+    ]],
+    ["Notes and tabs", [
+      [k("Mod+N"), "New note"], [k("Mod+O"), "Open a note"], [k("Mod+T"), "Open in a new tab"],
+      [k("Mod+W"), "Close tab"], [isMac ? "⌃PgUp  ⌃PgDn" : "Ctrl+PgUp / PgDn", "Previous / next tab"],
+      [k("Mod+1") + "–9", "Go to a tab"], ...named(["back", "forward"]),
+    ]],
+    ["Window", [
+      ...named(["sidebar"]), [k("Mod+Shift+N"), "New window"], [k("Mod+Shift+W"), "Close window"],
+      [k("Mod+=") + " " + k("Mod+-") + " " + k("Mod+0"), "Zoom in / out / actual size"],
+      [k("Mod+,"), "Settings"], [k("Mod+G"), "This guide"],
+    ]],
+  ];
+  if (others.length) groups.push(["Your own keys", others]);
+  const body = el("div", { class: "key-guide" });
+  for (const [title, rows] of groups) {
+    body.append(el("h3", { text: title }));
+    for (const [key, label] of rows)
+      body.append(el("div", { class: "key-row" }, el("kbd", { text: key }), el("span", { text: label })));
+  }
+  const box = el("div", { class: "dialog wide settings", role: "dialog", "aria-label": "Keybindings" },
+    el("h2", { text: "Keybindings" }), body,
+    el("p", { class: "muted small", text: "Change any of the command keys in Settings > Hotkeys." }),
+    el("div", { class: "row-btns end" }, el("button", { class: "btn", text: "Done", onClick: () => close() })));
+  scrollBody(box);
+  const close = overlay(box);
+}
+
+/** The deck's Markdown reference, word for word. */
+function showMarkdownRef() {
+  const box = el("div", { class: "dialog wide settings", role: "dialog", "aria-label": "Markdown reference" },
+    el("h2", { text: "Markdown reference" }),
+    el("pre", { class: "md-ref", text: S.markdownRef.replace(/^Markdown Cheat Sheet\n+/, "") }),
+    el("div", { class: "row-btns end" }, el("button", { class: "btn", text: "Done", onClick: () => close() })));
+  scrollBody(box);
+  const close = overlay(box);
 }
 
 // Each window remembers its tabs and how its panes were arranged, and
@@ -1776,8 +1836,13 @@ function commands(): Command[] {
     { id: "spell", label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); } },
     { id: "history", label: "Version history", run: () => { S.panel = ""; togglePanel("history"); } },
     { id: "outline", label: "Outline", run: openOutline },
+    { id: "keys", label: "Keybindings", run: showKeyGuide },
+    { id: "markdown", label: "Markdown reference", run: showMarkdownRef },
   ];
 }
+
+/** Palette commands that work with no note open too: the two guides. */
+const NO_NOTE_NEEDED = new Set(["keys", "markdown"]);
 
 /** Actions that are not about the note -- so not in the palette -- but
  *  still have a hotkey Settings can change. */
@@ -1795,8 +1860,11 @@ function appActions(): Command[] {
 /** Everything a hotkey can be set for: the palette's commands, then these. */
 function bindables(): Command[] { return [...commands(), ...appActions()]; }
 
+// As on the deck (^F, ^L, ^R, ^G), where a terminal allows it; ^N is the
+// deck's footnote key, but ⌘N is New Note here, so the footnote is ⌥⌘N.
 const DEFAULT_KEYS: Record<string, string> = {
-  find: "Mod+F", outline: "Mod+O",
+  find: "Mod+F", outline: "Mod+L", citation: "Mod+R", footnote: "Mod+Alt+N",
+  keys: "Mod+G",
   // As in Finder and Notes on a Mac.
   sidebar: isMac ? "Mod+Ctrl+S" : "Mod+\\",
   // As in Obsidian: ⌘⌥← / ⌘⌥→, and Ctrl+Alt+Left / Right on Windows.
@@ -1818,6 +1886,8 @@ function onCommandKey(e: KeyboardEvent) {
   // The app's own actions work with or without a note open.
   const action = appActions().find((c) => keyFor(c.id) === combo);
   if (action) { e.preventDefault(); e.stopPropagation(); action.run(); return; }
+  const help = commands().find((c) => NO_NOTE_NEEDED.has(c.id) && keyFor(c.id) === combo);
+  if (help) { e.preventDefault(); e.stopPropagation(); help.run(); return; }
   if (S.view !== "editor" || !doc) return;
   const cmd = commands().find((c) => keyFor(c.id) === combo);
   if (!cmd || (cmd.when && !cmd.when())) return;
@@ -1867,7 +1937,8 @@ function runMenu(id: string) {
   const actions: Record<string, () => unknown> = {
     settings: openSettings,
     "new-note": newNote,
-    "new-tab": quickOpen,
+    "new-tab": () => quickOpen("tab"),
+    "open-note": () => quickOpen("here"),
     "new-window": () => newWindow(),
     "close-tab": closeActiveTab,
     "close-window": closeWindow,
@@ -1898,7 +1969,7 @@ function runMenu(id: string) {
   const cmd = commands().find((c) => c.id === id);
   if (!cmd) return;
   if (cmd.when && !cmd.when()) return;
-  if (S.view !== "editor" || !doc) { toast("Open a note first."); return; }
+  if ((S.view !== "editor" || !doc) && !NO_NOTE_NEEDED.has(cmd.id)) { toast("Open a note first."); return; }
   cmd.run();
 }
 
@@ -2505,9 +2576,13 @@ function onKey(e: KeyboardEvent) {
     if (!$findBar.hidden) { closeFind(); e.preventDefault(); return; }
     if (S.panel) { togglePanel(S.panel); e.preventDefault(); return; }
   }
-  // Ctrl+Tab and Ctrl+Shift+Tab move between tabs, on a Mac too.
+  // Ctrl+Tab and Ctrl+Shift+Tab move between tabs, on a Mac too; so do
+  // Ctrl+PgUp / Ctrl+PgDn, as on the deck.
   if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
     e.preventDefault(); cycleTab(e.shiftKey ? -1 : 1); return;
+  }
+  if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === "PageUp" || e.key === "PageDown")) {
+    e.preventDefault(); cycleTab(e.key === "PageDown" ? 1 : -1); return;
   }
   if (mod && !e.altKey && !(isMac && e.ctrlKey)) {
     // ⌘1-⌘8 pick a tab; ⌘9 the last, as in a browser.
@@ -2523,7 +2598,8 @@ function onKey(e: KeyboardEvent) {
     if (e.shiftKey && e.code === "KeyN") { e.preventDefault(); newWindow(); return; }
     if (e.shiftKey && e.code === "KeyW") { e.preventDefault(); closeWindow(); return; }
     if (!e.shiftKey && e.code === "KeyW") { e.preventDefault(); closeActiveTab(); return; }
-    if (!e.shiftKey && e.code === "KeyT") { e.preventDefault(); quickOpen(); return; }
+    if (!e.shiftKey && e.code === "KeyT") { e.preventDefault(); quickOpen("tab"); return; }
+    if (!e.shiftKey && e.code === "KeyO") { e.preventDefault(); quickOpen("here"); return; }
   }
   if (!mod || e.altKey || (isMac && e.ctrlKey)) return;
   const k = e.key.toLowerCase();
@@ -2940,6 +3016,7 @@ export async function start() {
   }
   const [info, cfg] = await Promise.all([svc.call("app.info"), svc.call("config.get")]);
   S.frontmatterProps = info.frontmatter;
+  S.markdownRef = info.markdown_reference ?? "";
   S.vault = info.vault;
   S.vaultFromEnv = !!info.vault_from_env;
   S.tools = info.tools;

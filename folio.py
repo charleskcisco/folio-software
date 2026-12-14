@@ -53,6 +53,7 @@ from folio_core import (  # noqa: F401  -- re-exported for the app and its tests
     export_note, frontmatter_fields, set_frontmatter_fields, commits_behind, find_matches, replace_all, replace_one,
     insert_footnote, insert_frontmatter, toggle_bold, toggle_italic, word_at,
     _APP_DIR, _aspell_argv, _aspell_dicts, _aspell_run, _atomic_write_text,
+    MARKDOWN_CHEAT_SHEET,
     _author_lastname, _autofit_tables, _bib_blocks, _BIB_GLOBALS,
     _BIB_HEADING_RE, _BIB_NOISE_FIELDS, _BIB_NOISE_RE, _bib_openers,
     _bib_value_end, BibEntry, _bundled_bin, _CELL_PAD_TWIPS, _cell_text_rows,
@@ -1090,6 +1091,7 @@ class AppState:
         # also while the list is showing.
         self.tabs: list[dict] = []
         self.tab_index = 0
+        self.pick_for_tab = False  # ^T: next note chosen opens beside
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -1760,53 +1762,7 @@ class AfterExportDialog:
         return self.dialog
 
 
-MARKDOWN_CHEAT_SHEET = """\
-Markdown Cheat Sheet
 
-Headings
-  # H1
-  ## H2
-  ### H3
-
-Emphasis
-  **bold text**
-  *italicized text*
-  ~~strikethrough~~
-
-Lists
-  - Unordered item
-  1. Ordered item
-
-Blockquote
-  > blockquote
-
-Code
-  `inline code`
-
-  ```
-  fenced code block
-  ```
-
-Link & Image
-  [link text](https://example.com)
-  ![alt text](image.png)
-
-Horizontal Rule
-  ---
-
-Table
-  | Header | Title |
-  | ------ | ----- |
-  | Cell   | Cell  |
-
-Footnote
-  Sentence with a footnote.[^1]
-  [^1]: This is the footnote.
-
-Task List
-  - [x] Done
-  - [ ] Todo
-"""
 
 
 class TrashDialog:
@@ -3240,6 +3196,8 @@ def create_app(storage):
         already open in a tab is switched to, cursor and all."""
         if path_str == "__empty__":
             return
+        new_tab = new_tab or state.pick_for_tab
+        state.pick_for_tab = False
         if slot is None:
             for i, rec in enumerate(state.tabs):
                 if str(rec["entry"].path) == path_str:
@@ -3701,15 +3659,18 @@ def create_app(storage):
     _KB_ALL = _keys([
         ("esc", "Folio"), ("^p", "Commands"), ("^q", "Quit"), ("^s", "Save"),
         ("^b", "Bold"), ("^i", "Italic"), ("^n", "Footnote"), ("^r", "Cite"),
-        ("^f", "Find/Replace"), ("^o", "Outline"), ("^z", "Undo"),
-        ("^y", "Redo"),
+        ("^f", "Find/Replace"), ("^l", "Outline"), ("^z", "Undo"),
+        ("^y", "Redo"), ("^o", "Open note"), ("^t", "Open in tab"),
+        ("^w", "Close tab"), ("^pg", "Switch tab"),
     ])
     _KB_SECTIONS = [
         _keys([("esc", "Folio"),
                ("^p", "Commands"), ("^q", "Quit"), ("^s", "Save")]),
         _keys([("^b", "Bold"), ("^i", "Italic"), ("^n", "Footnote"),
                ("^r", "Cite"), ("^f", "Find/Replace")]),
-        _keys([("^o", "Outline"), ("^z", "Undo"), ("^y", "Redo")]),
+        _keys([("^l", "Outline"), ("^z", "Undo"), ("^y", "Redo")]),
+        _keys([("^o", "Open note"), ("^t", "Open in tab"),
+               ("^w", "Close tab"), ("^pg", "Switch tab")]),
     ]
     # Keep descriptions <= 15 chars so each line ( 5 for the key + 2
     # spaces + desc) fits the narrow 22-column guide panel without being
@@ -3721,8 +3682,6 @@ def create_app(storage):
     ] + ([
         ("⌘←→", "Line start/end"), ("⇧⌘", "+arrow: select"),
     ] if _mod() == "⌘" else []) + [
-        ("^w", "Word/¶/off"),
-        ("^pg", "Switch tab"),
         ("↵", "Continue list"),
         ("^g", "Keybindings"),
     ] + ([] if _is_desktop() else [
@@ -5181,14 +5140,29 @@ def create_app(storage):
 
     @kb.add("c-w", filter=is_editor & no_float)
     def _(event):
-        state.show_word_count = (state.show_word_count + 1) % 3
-        get_app().invalidate()
+        close_tab()
+
+    @kb.add("c-o", filter=is_editor & no_float)
+    def _(event):
+        # Open: back to the list to choose a note for this tab (Esc too).
+        return_to_journal()
+        show_notification(state, "Choose a note to open.", duration=3.0)
+
+    @kb.add("c-t", filter=is_editor & no_float)
+    def _(event):
+        # Open in a new tab: the next note chosen on the list opens
+        # beside this one.
+        name = state.current_entry.name if state.current_entry else ""
+        return_to_journal()
+        state.pick_for_tab = True
+        show_notification(
+            state, f"Choose a note to open beside '{name}'.", duration=4.0)
 
     @kb.add("c-g", filter=is_editor & no_float)
     def _(event):
         toggle_keybindings()
 
-    @kb.add("c-o", filter=is_editor & no_float)
+    @kb.add("c-l", filter=is_editor & no_float)
     def _(event):
         buf = editor_area.buffer
         headings = _extract_headings(buf.text)
@@ -5372,10 +5346,15 @@ def create_app(storage):
                     ("Spell check", "Check spelling", cmd_spell_check),
                     ("Version history", "Earlier versions", cmd_version_history),
                 ]
+                def cmd_word_count():
+                    state.show_word_count = (state.show_word_count + 1) % 3
+                    get_app().invalidate()
+
+                cmds += [("Word count", "Words / ¶ / off", cmd_word_count),
+                         ("Close tab", "^W", close_tab)]
                 if len(state.tabs) > 1:
-                    cmds += [("Close tab", "Keep the other note", close_tab),
-                             ("Switch tab", "^PgUp/^PgDn", switch_tab)]
-                    cmds.sort(key=lambda c: c[0])
+                    cmds += [("Switch tab", "^PgUp/^PgDn", switch_tab)]
+                cmds.sort(key=lambda c: c[0])
             else:
                 cmds = [
                     ("Exports", "Toggle exports", toggle_exports),

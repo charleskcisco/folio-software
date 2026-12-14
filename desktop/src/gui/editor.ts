@@ -10,7 +10,7 @@ import {
   Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate, WidgetType, keymap,
   drawSelection, highlightActiveLine,
 } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { cursorDocEnd, cursorDocStart, defaultKeymap, history, historyKeymap, selectDocEnd, selectDocStart } from "@codemirror/commands";
 import {
   HighlightStyle, syntaxHighlighting, codeFolding, foldable, foldEffect, unfoldEffect,
   foldedRanges, foldKeymap,
@@ -411,8 +411,12 @@ export function createEditor(parent: HTMLElement, opts: {
       { key: "Enter", run: continueList },
       ...opts.keys.map((k) => ({ key: k.key, run: () => { k.run(); return true; }, preventDefault: true })),
     ])),
+    // Ctrl+Up / Ctrl+Down: top and bottom of the note on Windows too, as
+    // on the deck (a Mac's ⌘↑ / ⌘↓ already are).
+    keymap.of([{ key: "Mod-ArrowUp", run: cursorDocStart, shift: selectDocStart },
+      { key: "Mod-ArrowDown", run: cursorDocEnd, shift: selectDocEnd }]),
     keymap.of([...historyKeymap, ...defaultKeymap, ...foldKeymap,
-      ...searchKeymap.filter((b) => b.key !== "Mod-f")]),
+      ...searchKeymap.filter((b) => b.key !== "Mod-f" && b.key !== "Mod-g")]),
     EditorView.contentAttributes.of({
       "aria-label": "Note", spellcheck: "false", autocorrect: "off",
       autocapitalize: "off", writingsuggestions: "false",

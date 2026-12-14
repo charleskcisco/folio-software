@@ -658,3 +658,10 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 }
 .empty-pill:hover { background: var(--sel); }
 .empty-pill:hover svg, .empty-pill:hover kbd { color: var(--fg); }
+
+/* Keybindings guide and Markdown reference. */
+.key-guide h3 { margin: 14px 0 6px; font: 600 12px inherit; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.key-guide h3:first-child { margin-top: 0; }
+.key-row { display: flex; align-items: baseline; gap: 12px; padding: 3px 0; }
+.key-row kbd { min-width: 110px; text-align: center; font-size: 12px; padding: 1px 6px; }
+.md-ref { margin: 0; font: 13px/1.5 var(--mono, ui-monospace, monospace); white-space: pre-wrap; color: var(--fg); }

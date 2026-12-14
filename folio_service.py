@@ -148,6 +148,7 @@ class Service:
             "platform": sys.platform,
             "frontmatter": list(core._FRONTMATTER_PROPS),
             "pdf_engines": list(core.PDF_ENGINES),
+            "markdown_reference": core.MARKDOWN_CHEAT_SHEET,
             "tools": {"pandoc": bool(core.detect_pandoc()),
                       "typst": bool(core.detect_typst()),
                       "libreoffice": bool(core.detect_libreoffice())},

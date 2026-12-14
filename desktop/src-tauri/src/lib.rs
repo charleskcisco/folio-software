@@ -457,6 +457,7 @@ fn gui_menu(h: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>
     ])?;
     let file = Submenu::with_items(h, "File", true, &[
         &item("new-note", "New Note…", Some("CmdOrCtrl+N"))?,
+        &item("open-note", "Open…", Some("CmdOrCtrl+O"))?,
         &item("new-tab", "Open in New Tab…", Some("CmdOrCtrl+T"))?,
         &item("new-window", "New Window", Some("CmdOrCtrl+Shift+N"))?,
         &sep()?,
@@ -524,6 +525,9 @@ fn gui_menu(h: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>
     ])?;
     window.set_as_windows_menu_for_nsapp()?;
     let help = Submenu::with_items(h, "Help", true, &[
+        &item("keys", "Keybindings", None)?,
+        &item("markdown", "Markdown Reference", None)?,
+        &sep()?,
         &item("help", "Folio on GitHub", None)?,
     ])?;
     help.set_as_help_menu_for_nsapp()?;

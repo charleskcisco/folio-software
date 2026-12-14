@@ -4063,3 +4063,54 @@ def set_frontmatter_fields(text: str, updates: dict) -> str:
         else:
             lines.append(f"{key}: {value}")
     return text[:m.start(1)] + "\n".join(lines) + text[m.end(1):]
+
+
+# The Markdown reference both interfaces show (deck: palette > Markdown
+# reference; desktop: the same, from the palette).
+MARKDOWN_CHEAT_SHEET = """\
+Markdown Cheat Sheet
+
+Headings
+  # H1
+  ## H2
+  ### H3
+
+Emphasis
+  **bold text**
+  *italicized text*
+  ~~strikethrough~~
+
+Lists
+  - Unordered item
+  1. Ordered item
+
+Blockquote
+  > blockquote
+
+Code
+  `inline code`
+
+  ```
+  fenced code block
+  ```
+
+Link & Image
+  [link text](https://example.com)
+  ![alt text](image.png)
+
+Horizontal Rule
+  ---
+
+Table
+  | Header | Title |
+  | ------ | ----- |
+  | Cell   | Cell  |
+
+Footnote
+  Sentence with a footnote.[^1]
+  [^1]: This is the footnote.
+
+Task List
+  - [x] Done
+  - [ ] Todo
+"""
