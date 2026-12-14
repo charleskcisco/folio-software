@@ -3665,8 +3665,14 @@ def create_app(storage):
             out.append(("class:status", f"  {_counted(1)} \u00b6"))
         return out
 
-    status_bar = Window(FormattedTextControl(get_status_text), height=1,
-                        style="class:status")
+    def get_guide_hint():
+        return [("class:hint", f" ({_key('^g')}) guide ")]
+
+    status_bar = VSplit([
+        Window(FormattedTextControl(get_status_text), height=1, style="class:status"),
+        Window(FormattedTextControl(get_guide_hint), height=1,
+               align=WindowAlign.RIGHT, style="class:status", dont_extend_width=True),
+    ])
 
     # Ctrl+Tab and Ctrl+1/2 need foot's help (support/foot-keys.ini), so
     # only a deck lists them; in the desktop's classic window it's ^PgUp/Dn.
