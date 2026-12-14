@@ -3251,3 +3251,20 @@ def test_table_row_fragments_fit_and_align():
     narrow, _ = draw(2, 20)
     assert len(narrow) <= 20 and narrow.endswith("…")
     assert narrow.startswith("Lewis │ ")
+
+
+def test_line_width_from_old_editor_width(monkeypatch):
+    """The deck's old Editor width (columns) maps onto the desktop's
+    line width without moving anything; the new setting wins."""
+    from folio import _line_width_from, LINE_WIDTH_COLUMNS
+    monkeypatch.delenv("FOLIO_HOST", raising=False)
+    assert _line_width_from({}) == "full"                       # a deck as it was
+    assert _line_width_from({"editor_width": 0}) == "full"
+    assert _line_width_from({"editor_width": 60}) == "narrow"
+    assert _line_width_from({"editor_width": 90}) == "medium"
+    assert _line_width_from({"editor_width": 120}) == "wide"
+    assert _line_width_from({"editor_width": "x"}) == "full"
+    assert _line_width_from({"line_width": "wide", "editor_width": 60}) == "wide"
+    assert LINE_WIDTH_COLUMNS["medium"] == 90 and LINE_WIDTH_COLUMNS["full"] == 0
+    monkeypatch.setenv("FOLIO_HOST", "desktop")
+    assert _line_width_from({}) == "medium"                     # as the desktop's window

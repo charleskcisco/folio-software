@@ -83,7 +83,7 @@ from folio_core import (  # noqa: F401  -- re-exported for the app and its tests
     _typst_supports, _typst_wrapper, VaultStorage, _WIN_LONG, _win_long,
     _win_long_str, _win_plain, _win_plain_str, _WIN_PREFIX, _word_count,
     _wrap_bibliography, citation_history, citation_text, fold_accents,
-    NoteTitles, record_citation_use,
+    NoteTitles, record_citation_use, typst_font_families,
 )
 
 
@@ -1079,7 +1079,8 @@ class AppState:
         self.note_titles = NoteTitles()
         self.color_scheme = "dark"
         self.style = None  # active PtStyle, swapped live via DynamicStyle
-        self.editor_width = 0      # 0 = full width
+        self.line_width = "full"   # the desktop's line_width, see LINE_WIDTH_COLUMNS
+        self.editor_width = 0      # its column count; 0 = full width
         self.show_preview = True   # wide-layout preview pane
         self.autosave_secs = 30    # 0 = timer off (manual saves unaffected)
         self.spell_lang = ""       # "" = aspell default dictionary
@@ -2132,7 +2133,7 @@ class CitePickerDialog:
 class CommandPaletteDialog:
     """Command palette with fuzzy search."""
 
-    def __init__(self, commands):
+    def __init__(self, commands, title="Command Palette"):
         self.future = asyncio.Future()
         self.all_commands = commands
         self.filtered = list(commands)
@@ -2168,7 +2169,7 @@ class CommandPaletteDialog:
 
         self._update_results("")
         self.dialog = Dialog(
-            title="Command Palette",
+            title=title,
             body=HSplit([self.search_window, self.results], padding=0),
             buttons=[Button(text="Cancel", handler=self.cancel)],
             modal=True,
@@ -2776,10 +2777,8 @@ def create_app(storage):
     state.color_scheme = scheme if scheme in COLOR_SCHEMES else "dark"
     state.style = PtStyle.from_dict(COLOR_SCHEMES[state.color_scheme])
     _emit_terminal_colors(state.color_scheme)
-    try:
-        state.editor_width = int(cfg.get("editor_width", 0) or 0)
-    except (TypeError, ValueError):
-        state.editor_width = 0
+    state.line_width = _line_width_from(cfg)
+    state.editor_width = LINE_WIDTH_COLUMNS[state.line_width]
     state.show_preview = bool(cfg.get("show_preview", True))
     try:
         state.autosave_secs = int(cfg.get("autosave_secs", 30))
@@ -3964,10 +3963,8 @@ def create_app(storage):
         path = await export_note(state.storage, state.current_entry,
                                  editor_area.text, export_format,
                                  state.pdf_engine, notify,
-                                 # Chosen in the desktop's Settings; decks
-                                 # never set one.
-                                 export_font=(str(_load_config().get("export_font") or "")
-                                              if _is_desktop() else ""))
+                                 # Settings > Export font, or Options.
+                                 export_font=str(_load_config().get("export_font") or ""))
         # On a laptop the export is usually wanted straight away -- to
         # read over, or to upload -- so offer to open it or show where it
         # went. Scheduled rather than awaited: the export's own cleanup has
@@ -4647,55 +4644,61 @@ def create_app(storage):
         toggle_exports()
 
     def _options_items():
-        font = _get_foot_font_size()
+        """The desktop's Settings, in its sections and order, less what
+        a terminal can't do; then the deck's own (Wi-Fi, Trash)."""
+        cfg = _load_config()
         items = [
-            (None, "Appearance"),
-            ("scheme", f"Color scheme: {state.color_scheme}"),
+            (None, "General"),
+            ("vault", f"Directory: {state.storage.vault_dir}"),
+            ("citations", f"Citations: {'on' if state.citations else 'off'}"),
+        ]
+        if state.citations:
+            items.append(("bib", "Bibliography: " + (Path(cfg.get("bib_file") or "").name
+                                                     or "found in the directory")))
+        if _is_desktop():
+            items.append(("trash", f"Trash ({len(state.storage.list_trash())})"))
+        items += [
+            (None, "Interface"),
+            ("scheme", f"Theme: {SCHEME_NAMES.get(state.color_scheme, state.color_scheme)}"),
         ]
         # Font size is read from and written to foot.ini, the deck's
         # terminal emulator. In the wrapper the terminal is xterm.js and
         # this setting would change nothing at all.
         if not _is_desktop():
+            font = _get_foot_font_size()
             items.append(
                 ("font",
                  f"Font size: {font if font is not None else 'default'}"
                  "  (applies on restart)"))
         items += [
-            (None, "Folio"),
-            ("vault", f"Directory: {state.storage.vault_dir}"),
-            ("folders",
-             f"Group by folder: {'on' if state.group_folders else 'off'}"),
             ("titles",
-             f"List notes by: {'title' if state.list_titles else 'file name'}"),
-            ("citations", f"Citations: {'on' if state.citations else 'off'}"),
-        ] + ([
-            ("bib", "Bibliography: " + (Path(_load_config().get("bib_file") or "").name
-                                        or "found in the directory")),
-        ] if state.citations else [])
+             f"List shows: {'title' if state.list_titles else 'file name'}"),
+            ("folders",
+             f"Folders in the list: {'on' if state.group_folders else 'off'}"),
+        ]
         # The preview pane does nothing on a narrow display (list-only
         # layout), so only offer it where it has an effect.
         if not _is_narrow():
             items.append(
                 ("preview",
                  f"Preview pane: {'on' if state.show_preview else 'off'}"))
-        items += [
-            (None, "Editor"),
-            ("width", f"Editor width: {state.editor_width or 'off'}"),
-            ("autosave",
-             "Auto-save: "
-             + (f"{state.autosave_secs}s" if state.autosave_secs else "off")),
-            ("spell",
-             f"Aspell language: {state.spell_lang or 'default'}"),
-            (None, "Export"),
-            ("pdfengine", f"PDF engine: {state.pdf_engine}"),
-        ]
-        trash = ("trash", f"Trash ({len(state.storage.list_trash())})")
         if _is_desktop():
-            items += [(None, "Storage"), trash,
-                      (None, "Interface"),
-                      ("interface", "Switch to the new desktop interface")]
-        else:
-            items += [(None, "Device"), ("wifi", "Wi-Fi…"), trash]
+            items.append(("interface", "Switch to the new desktop interface"))
+        items += [
+            (None, "Editing"),
+            ("width", f"Line width: {state.line_width.capitalize()}"),
+            ("autosave",
+             f"Save automatically: {'on' if state.autosave_secs else 'off'}"),
+            ("spell",
+             f"Spelling language: {state.spell_lang or 'default'}"),
+            (None, "Exporting"),
+            ("pdfengine", f"PDF engine: {state.pdf_engine}"),
+            ("exportfont", "Export font: "
+             + (cfg.get("export_font") or f"{DEFAULT_EXPORT_FONT} (default)")),
+        ]
+        if not _is_desktop():
+            items += [(None, "Device"), ("wifi", "Wi-Fi…"),
+                      ("trash", f"Trash ({len(state.storage.list_trash())})")]
         return items
 
     @kb.add("o", filter=entry_list_focused)
@@ -4761,22 +4764,39 @@ def create_app(storage):
                     _save_config(cfg)
                     get_app().invalidate()
                 elif choice == "width":
-                    widths = [0, 60, 80, 90, 100, 120]
-                    cur = (widths.index(state.editor_width)
-                           if state.editor_width in widths else 0)
-                    state.editor_width = widths[(cur + 1) % len(widths)]
+                    order = list(LINE_WIDTH_COLUMNS)
+                    state.line_width = order[(order.index(state.line_width) + 1) % len(order)]
+                    state.editor_width = LINE_WIDTH_COLUMNS[state.line_width]
                     cfg = _load_config()
-                    cfg["editor_width"] = state.editor_width
+                    cfg["line_width"] = state.line_width
                     _save_config(cfg)
                     get_app().invalidate()
                 elif choice == "autosave":
-                    secs = [0, 10, 30, 60, 120]
-                    cur = (secs.index(state.autosave_secs)
-                           if state.autosave_secs in secs else secs.index(30))
-                    state.autosave_secs = secs[(cur + 1) % len(secs)]
+                    # On or off, as on the desktop: on saves 30 seconds
+                    # after typing stops (or the seconds set before).
+                    state.autosave_secs = 0 if state.autosave_secs else 30
                     cfg = _load_config()
                     cfg["autosave_secs"] = state.autosave_secs
                     _save_config(cfg)
+                elif choice == "exportfont":
+                    families = await asyncio.get_running_loop().run_in_executor(
+                        None, typst_font_families)
+                    if not families:
+                        show_notification(state, "typst not found — it lists the"
+                                          " fonts an export can use.")
+                        continue
+                    cur = _load_config().get("export_font") or DEFAULT_EXPORT_FONT
+                    names = [DEFAULT_EXPORT_FONT] + [
+                        f for f in families if f != DEFAULT_EXPORT_FONT
+                        and not f.startswith("De Gruyter Sans Math")]
+                    chosen = await show_dialog_as_float(state, CommandPaletteDialog(
+                        [(f + (" (default)" if f == DEFAULT_EXPORT_FONT else ""),
+                          "current" if f == cur else "", f) for f in names],
+                        title="Export font"))
+                    if chosen:
+                        cfg = _load_config()
+                        cfg["export_font"] = "" if chosen == DEFAULT_EXPORT_FONT else chosen
+                        _save_config(cfg)
                 elif choice == "spell":
                     dicts = _aspell_dicts()
                     if not dicts:
@@ -5828,6 +5848,39 @@ def _run_quietly(app):
                 stream.close()
             except OSError:
                 pass
+
+
+# Line width: the desktop's setting (line_width), as a column count here.
+# Full is the whole screen.
+LINE_WIDTH_COLUMNS = {"narrow": 70, "medium": 90, "wide": 110, "full": 0}
+
+
+def _line_width_from(cfg) -> str:
+    """The line width setting; before there was one, what the deck's old
+    Editor width (a column count, 0 for full) comes closest to, so
+    nothing moves. A desktop with neither opens at Medium, as its own
+    window does."""
+    lw = cfg.get("line_width")
+    if lw in LINE_WIDTH_COLUMNS:
+        return lw
+    if "editor_width" not in cfg:
+        return "medium" if _is_desktop() else "full"
+    try:
+        cols = int(cfg.get("editor_width") or 0)
+    except (TypeError, ValueError):
+        cols = 0
+    if not cols:
+        return "full"
+    return "narrow" if cols <= 75 else "medium" if cols <= 95 else "wide"
+
+
+# The export font when none is chosen: the templates' own first choice.
+DEFAULT_EXPORT_FONT = "De Gruyter Serif"
+
+
+# How the desktop names the color schemes ("light" is the sepia one,
+# which it calls Warm; its white Light is shown here as Warm).
+SCHEME_NAMES = {"dark": "Dark", "light": "Warm", "green": "Green", "amber": "Amber"}
 
 
 # The id of a folder's row on the note list: never a real path.
