@@ -21,7 +21,7 @@
   color-scheme: dark;
 }
 :root[data-theme="light"] {
-  --bg: #f7f3ec; --side: #efe9df; --panel: #fcfaf6; --line: #ddd5c7;
+  --bg: #f7f3ec; --side: #e8e0d2; --panel: #fcfaf6; --line: #ddd5c7;
   --fg: #2a2622; --muted: #665e53; --accent: #86621c; --accent-fg: #ffffff;
   --sel: rgba(134, 98, 28, 0.12); --field: #ffffff; --danger: #b3412c;
   --heading: #8a4f0f; --link: #1f52a0;
