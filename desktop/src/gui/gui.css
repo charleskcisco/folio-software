@@ -154,6 +154,17 @@ body.mac:not(.fullscreen) .brand::after {
   border: solid var(--line); border-width: 0 1px 1px 0; border-bottom-right-radius: 10px;
   opacity: 0; pointer-events: none; }
 body.mac.no-sidebar:not(.fullscreen) .brand::after { opacity: 1; }
+/* Where the strip meets the tile's bottom, the content's corner is
+   rounded like the tile's, not square. */
+.main { position: relative; }
+body.mac:not(.fullscreen) .main::before, body.mac:not(.fullscreen) .main::after {
+  content: ""; position: absolute; z-index: 3; left: -1px; top: calc(var(--brand-h) - 1px);
+  width: 11px; height: 11px; box-sizing: border-box; pointer-events: none; opacity: 0; }
+body.mac:not(.fullscreen) .main::before { background: var(--side); }
+body.mac:not(.fullscreen) .main::after {
+  background: var(--bg); border: solid var(--line); border-width: 1px 0 0 1px; border-top-left-radius: 10px; }
+body.mac.no-sidebar:not(.fullscreen) .main::before, body.mac.no-sidebar:not(.fullscreen) .main::after { opacity: 1; }
+body.animate .main::before, body.animate .main::after { transition: opacity 0.2s ease; }
 body.animate .sidebar { transition: flex-basis 0.2s ease, padding 0.2s ease; }
 body.animate .brand { transition: width 0.2s ease, padding 0.2s ease, border-color 0.2s ease; }
 body.animate .brand::after { transition: opacity 0.2s ease; }
