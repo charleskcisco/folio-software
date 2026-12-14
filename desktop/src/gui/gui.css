@@ -101,7 +101,7 @@ body.mac { --brand-h: calc(48px / var(--zoom, 1)); }
 .list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 1px; margin: 0 -4px; padding: 0 4px; }
 .heading { font-size: 11px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; color: var(--muted); padding: 10px 8px 4px; }
 /* The Notes heading carries the new-note button at its end. */
-.heading.with-btn { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; padding-bottom: 0; padding-right: 2px; }
+.heading.with-btn { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; padding-bottom: 6px; padding-right: 6px; }
 /* Outlined in a circle, like the count chip, so it reads as a button. */
 .icon-btn.plain.heading-btn { width: 20px; height: 20px; padding: 0; border: 1px solid var(--chip-line); border-radius: 50%; }
 .icon-btn.plain.heading-btn:hover { color: var(--fg); background: var(--sel); }
