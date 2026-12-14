@@ -3214,3 +3214,40 @@ def test_service_note_names_use_slashes(monkeypatch, tmp_path):
     assert fs._slashed("Essay") == "Essay"
     monkeypatch.setattr(fs.os, "sep", "/")
     assert fs._slashed("a\\b") == "a\\b"   # a backslash in a Mac file name stays
+
+
+def test_find_tables():
+    text = ("Intro | not a table\n\n"
+            "| Author | Work | Year |\n"
+            "| :-- | :-: | --: |\n"
+            "| Lewis | *Abolition* | 1943 |\n"
+            "| Barfield | Saving \\| Appearances | 1957 |\n"
+            "\nAfter.\n"
+            "```\n| a | b |\n| - | - |\n```\n"
+            "a | b\n--- | ---\n1 | 2\n")
+    tables = folio._find_tables(text)
+    assert [(t["first"], t["last"]) for t in tables] == [(2, 5), (12, 14)]
+    t = tables[0]
+    assert t["aligns"] == ["l", "c", "r"]
+    assert t["widths"] == [8, 21, 4]
+    # A lone rule under a line with a pipe is not a table.
+    assert folio._find_tables("a | b\n---\n") == []
+
+
+def test_table_row_fragments_fit_and_align():
+    text = ("| Name | Note |\n| --- | --: |\n| Lewis | A very long note here |\n")
+    t = folio._find_tables(text)[0]
+    lines = text.split("\n")
+    def draw(r, width):
+        frags, s2d, d2s = folio._table_row_fragments(
+            lines[r], [("", lines[r])], t, r, width)
+        return "".join(x[1] for x in frags), s2d
+    assert draw(0, 80)[0] == "Name  │                  Note"
+    assert draw(1, 80)[0] == "──────┼──────────────────────"
+    body, s2d = draw(2, 80)
+    assert body == "Lewis │ A very long note here"
+    assert s2d(lines[2].index("Lewis")) == 0
+    # Too narrow: the widest column gives way and ends in an ellipsis.
+    narrow, _ = draw(2, 20)
+    assert len(narrow) <= 20 and narrow.endswith("…")
+    assert narrow.startswith("Lewis │ ")

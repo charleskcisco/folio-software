@@ -383,6 +383,235 @@ class WordWrapProcessor(Processor):
         return Transformation(new_fragments, source_to_display, display_to_source)
 
 
+# ── Tables ──────────────────────────────────────────────────────────────
+# A Markdown table is drawn as a grid while the cursor is outside it --
+# cells padded into columns, "│" between them, "─┼─" for the delimiter
+# row, the header bold -- and as its raw Markdown while the cursor is in
+# it. Only the drawing changes; the note stays ordinary Markdown. A table
+# wider than the editor shrinks its widest columns and ends cut-off cells
+# in "…", so a row never wraps.
+
+_TABLE_DELIM_CELL_RE = re.compile(r'^:?-+:?$')
+_TABLE_SEP = " │ "
+
+
+def _table_cells(line):
+    """(start, end) spans of a table row's cells, trimmed of spaces;
+    an optional leading and trailing pipe, and escaped pipes (\\|)."""
+    pipes = [i for i, c in enumerate(line)
+             if c == '|' and (i == 0 or line[i - 1] != '\\')]
+    points = [-1] + pipes + [len(line)]
+    segs = [(points[k] + 1, points[k + 1]) for k in range(len(points) - 1)]
+    if pipes and not line[:pipes[0]].strip():
+        segs = segs[1:]                     # leading pipe
+    if pipes and segs and not line[pipes[-1] + 1:].strip():
+        segs = segs[:-1]                    # trailing pipe
+    out = []
+    for a, b in segs:
+        while a < b and line[a] == ' ':
+            a += 1
+        while b > a and line[b - 1] == ' ':
+            b -= 1
+        out.append((a, b))
+    return out
+
+
+def _table_delim_aligns(line):
+    """Column alignments ("l", "c", "r") if `line` is a table's delimiter
+    row ("| --- | :-: | --: |"), else None."""
+    if '|' not in line or '-' not in line:
+        return None
+    cells = _table_cells(line)
+    if not cells:
+        return None
+    aligns = []
+    for a, b in cells:
+        c = line[a:b].replace(' ', '')
+        if not _TABLE_DELIM_CELL_RE.match(c):
+            return None
+        aligns.append("c" if c.startswith(':') and c.endswith(':')
+                      else "r" if c.endswith(':') else "l")
+    return aligns
+
+
+def _find_tables(text):
+    """Every table in `text`, outside code fences: a list of dicts with
+    the table's first and last line, column alignments, natural column
+    widths, and each row's cell spans (row 1 is the delimiter)."""
+    if '|' not in text:
+        return []
+    lines = text.split('\n')
+    tables = []
+    in_fence = False
+    i = 0
+    while i < len(lines) - 1:
+        ln = lines[i]
+        if ln.lstrip().startswith(('```', '~~~')):
+            in_fence = not in_fence
+            i += 1
+            continue
+        if in_fence or '|' not in ln:
+            i += 1
+            continue
+        aligns = _table_delim_aligns(lines[i + 1])
+        header = _table_cells(ln) if aligns else None
+        if not header or len(header) != len(aligns):
+            i += 1
+            continue
+        rows = [header, None]
+        j = i + 2
+        while j < len(lines) and '|' in lines[j] and lines[j].strip():
+            rows.append(_table_cells(lines[j]))
+            j += 1
+        n = len(aligns)
+        widths = [1] * n
+        for r, cells in enumerate(rows):
+            if cells is None:
+                continue
+            for k, (a, b) in enumerate(cells[:n]):
+                widths[k] = max(widths[k], get_cwidth(lines[i + r][a:b]))
+        tables.append({"first": i, "last": j - 1, "aligns": aligns,
+                       "widths": widths, "rows": rows, "fit": {}})
+        i = j
+    return tables
+
+
+def _table_fit(table, width):
+    """Column widths that fit `width` columns: the widest column gives up
+    a cell at a time, down to 3."""
+    fit = table["fit"].get(width)
+    if fit is None:
+        w = list(table["widths"])
+        room = width - len(_TABLE_SEP) * (len(w) - 1)
+        while sum(w) > room and max(w) > 3:
+            k = w.index(max(w))
+            w[k] -= 1
+        fit = table["fit"][width] = w
+    return fit
+
+
+def _table_row_fragments(line, fragments, table, r, width):
+    """Draw row `r` of `table` (source `line`, styled `fragments`) as a
+    grid row; returns (fragments, source_to_display, display_to_source)."""
+    w = _table_fit(table, width)
+    n = len(w)
+    border = 'class:md.table-border'
+    L = len(line)
+    if table["rows"][r] is None:        # the delimiter row
+        out = [(border, "─┼─".join("─" * x for x in w))]
+        total = sum(w) + 3 * (n - 1)
+        disp = [min(i, total) for i in range(L + 1)]
+    else:
+        # The style of each source character, as the lexer left it.
+        styles = []
+        for st, t, *_ in fragments:
+            styles.extend([st] * len(t))
+        styles.extend([''] * (L - len(styles)))
+        cells = table["rows"][r][:n]
+        out = []
+        disp = [0] * (L + 1)
+        d = 0
+        prev = 0
+        for k in range(n):
+            if k:
+                out.append((border, _TABLE_SEP))
+                d += len(_TABLE_SEP)
+            a, b = cells[k] if k < len(cells) else (prev, prev)
+            text = line[a:b]
+            shown = text
+            if get_cwidth(text) > w[k]:
+                shown = text[:max(0, w[k] - 1)]
+                while shown and get_cwidth(shown) > w[k] - 1:
+                    shown = shown[:-1]
+            m = len(shown)
+            cut = shown != text
+            vis = get_cwidth(shown) + (1 if cut else 0)
+            gap = w[k] - vis
+            left = (gap if table["aligns"][k] == "r"
+                    else gap // 2 if table["aligns"][k] == "c" else 0)
+            for i in range(prev, a):
+                disp[i] = d + left
+            for i in range(a, b):
+                disp[i] = d + left + min(i - a, m)
+            prev = max(prev, b)
+            if left:
+                out.append(('', ' ' * left))
+            hdr = ' bold' if r == 0 else ''
+            for i, c in enumerate(shown):
+                out.append(((styles[a + i] + hdr).strip(), c))
+            if cut:
+                out.append(((styles[a + m - 1] if m else '') + hdr, '…'))
+            if gap - left:
+                out.append(('', ' ' * (gap - left)))
+            d += w[k]
+        for i in range(prev, L + 1):
+            disp[i] = d
+    last = L
+
+    def source_to_display(i):
+        return disp[min(max(i, 0), last)]
+
+    def display_to_source(j):
+        k = bisect.bisect_right(disp, j) - 1
+        return max(k, 0)
+
+    return out, source_to_display, display_to_source
+
+
+class TableProcessor(Processor):
+    """Draws Markdown tables as grids (see _find_tables), except the one
+    the cursor, a selection, or a find/spelling highlight is in."""
+
+    def __init__(self, active_range=None, follow_cursor=True):
+        self._active_range = active_range   # () -> (start, end) or None
+        self._follow_cursor = follow_cursor
+        self._text = None
+        self._tables = []
+        self._by_line = {}
+
+    def _tables_for(self, text):
+        if text is not self._text:
+            self._text = text
+            self._tables = _find_tables(text)
+            self._by_line = {}
+            for t in self._tables:
+                for ln in range(t["first"], t["last"] + 1):
+                    self._by_line[ln] = t
+        return self._by_line
+
+    def _raw(self, doc, table):
+        if not self._follow_cursor:
+            return False
+        rows = range(table["first"], table["last"] + 1)
+        if doc.cursor_position_row in rows:
+            return True
+        spans = []
+        if doc.selection is not None:
+            spans.append(doc.selection_range())
+        rng = self._active_range() if self._active_range else None
+        if rng:
+            spans.append(rng[:2])
+        for a, b in spans:
+            ra = doc.translate_index_to_position(a)[0]
+            rb = doc.translate_index_to_position(b)[0]
+            if ra <= table["last"] and rb >= table["first"]:
+                return True
+        return False
+
+    def apply_transformation(self, ti):
+        by_line = self._tables_for(ti.document.text)
+        table = by_line.get(ti.lineno)
+        if table is None or not ti.width or self._raw(ti.document, table):
+            return Transformation(ti.fragments)
+        line = ti.document.lines[ti.lineno]
+        # One column spare: a row exactly the window's width would wrap
+        # an empty row under it.
+        frags, s2d, d2s = _table_row_fragments(
+            line, ti.fragments, table, ti.lineno - table["first"],
+            ti.width - 1)
+        return Transformation(frags, s2d, d2s)
+
+
 class ActiveHighlightProcessor(Processor):
     """Highlights the active find match or current spell-check word in the editor."""
 
@@ -2487,6 +2716,7 @@ APP_STYLE = {
     "button.focused":         "#e0e0e0 bg:#777777",
     "label":                  "#e0e0e0",
     "md.heading-marker":      "#4a4a4a",
+    "md.table-border":         "#4a4a4a",
     "md.heading":             "bold #e0af68",
     "md.list-marker":         "italic #4a4a4a",
     "md.quote-marker":        "italic #4a4a4a",
@@ -2533,6 +2763,7 @@ _LIGHT_STYLE = {
     "button.focused":         "#faf8f3 bg:#5c574e",
     "label":                  "#26241f",
     "md.heading-marker":      "#b0a999",
+    "md.table-border":         "#b0a999",
     "md.heading":             "bold #8a4f0f",
     "md.list-marker":         "italic #8c8577",
     "md.quote-marker":        "italic #8c8577",
@@ -2572,6 +2803,7 @@ _GREEN_STYLE = {
     "button.focused":         "#070c07 bg:#16c60c",
     "label":                  "#16c60c",
     "md.heading-marker":      "#094d09",
+    "md.table-border":         "#094d09",
     "md.heading":             "bold #2fe02f",
     "md.list-marker":         "italic #0d6e0d",
     "md.quote-marker":        "italic #0d6e0d",
@@ -2611,6 +2843,7 @@ _AMBER_STYLE = {
     "button.focused":         "#0f0a02 bg:#ffb000",
     "label":                  "#ffb000",
     "md.heading-marker":      "#5c3f05",
+    "md.table-border":         "#5c3f05",
     "md.heading":             "bold #ffd75e",
     "md.list-marker":         "italic #8a6207",
     "md.quote-marker":        "italic #8a6207",
@@ -2863,7 +3096,8 @@ def create_app(storage):
     preview_window = Window(
         BufferControl(
             buffer=preview_buffer,
-            input_processors=[WordWrapProcessor()],
+            input_processors=[TableProcessor(follow_cursor=False),
+                              WordWrapProcessor()],
             focusable=False,
             # The same lexer the editor uses, so a preview looks like what
             # opening the entry will show. The pane's own dim style still
@@ -3230,6 +3464,7 @@ def create_app(storage):
 
     # ── Editor screen widgets ────────────────────────────────────────
 
+    _active_highlight = ActiveHighlightProcessor(state)
     editor_area = TextArea(
         text="",
         multiline=True,
@@ -3238,7 +3473,9 @@ def create_app(storage):
         style="class:editor",
         focus_on_click=True,
         lexer=MarkdownLexer(),
-        input_processors=[WordWrapProcessor(), ActiveHighlightProcessor(state)],
+        input_processors=[
+            TableProcessor(lambda: _active_highlight._get_range()),
+            WordWrapProcessor(), _active_highlight],
     )
     editor_area.buffer.on_text_changed += lambda buf: setattr(state, 'editor_dirty', True)
 
@@ -3859,6 +4096,30 @@ def create_app(storage):
     def do_footnote():
         buf = editor_area.buffer
         _apply_edit(buf, insert_footnote(buf.text, buf.cursor_position))
+
+    def do_insert_table():
+        """A small empty table at the cursor, on lines of its own with a
+        blank line either side (pandoc needs them), the cursor on the
+        first header cell."""
+        buf = editor_area.buffer
+        doc = buf.document
+        text, pos = doc.text, doc.cursor_position
+        line_start = pos - doc.cursor_position_col
+        line_end = pos + len(doc.current_line_after_cursor)
+        at = line_end if doc.current_line.strip() else line_start
+        before = text[:at]
+        after = text[at:]
+        if doc.current_line.strip():
+            after = after[1:] if after.startswith('\n') else after
+        lead = '' if not before or before.endswith('\n\n') else (
+            '\n' if before.endswith('\n') else '\n\n')
+        table = ("| Column 1 | Column 2 | Column 3 |\n"
+                 "| --- | --- | --- |\n"
+                 "|  |  |  |\n")
+        tail = '' if after.startswith('\n') or not after else '\n'
+        new = before + lead + table + tail + after
+        buf.set_document(Document(new, len(before) + len(lead) + 2),
+                         bypass_readonly=True)
 
     def do_insert_frontmatter():
         new_text, message = insert_frontmatter(editor_area.text)
@@ -4949,6 +5210,7 @@ def create_app(storage):
                     ("Insert blank footnote", "^N", do_footnote),
                     ("Insert frontmatter", "YAML frontmatter", do_insert_frontmatter),
                     ("Insert citation", "^R", cmd_cite),
+                    ("Insert table", "Columns and rows", do_insert_table),
                     ("Keybindings", "^G", toggle_keybindings),
                     ("Markdown reference", "Syntax help", cmd_markdown_help),
                     ("Return to Folio", "Esc", return_to_journal),
