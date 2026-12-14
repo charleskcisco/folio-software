@@ -129,7 +129,10 @@ body.mac { --brand-h: calc(51px / var(--zoom, 1)); }
 body.no-sidebar .sidebar { flex-basis: var(--rail-w); padding-left: 6px; padding-right: 6px; }
 body.no-sidebar .sidebar > .search, body.no-sidebar .sidebar > .list, body.no-sidebar .resizer {
   opacity: 0; visibility: hidden; pointer-events: none; }
-body.no-sidebar .wordmark, body.no-sidebar .brand-btns .icon-btn:not(.brand-toggle) { display: none; }
+body.no-sidebar .brand-btns .icon-btn:not(.brand-toggle) { display: none; }
+/* The wordmark fades rather than popping in under the window buttons. */
+.wordmark { min-width: 0; overflow: hidden; white-space: nowrap; }
+body.no-sidebar .wordmark { max-width: 0; opacity: 0; visibility: hidden; }
 body.no-sidebar .brand { width: var(--rail-w); justify-content: center; padding: 0; }
 body.no-sidebar .brand-btns { margin-left: 0; }
 .foot-btn { white-space: nowrap; overflow: hidden; position: relative; }
@@ -142,10 +145,20 @@ body.no-sidebar .foot-btn .update-dot { position: absolute; left: 22px; top: 6px
 :root { --tile-w: var(--rail-w); }
 body.mac:not(.fullscreen) { --tile-w: calc(84px / var(--zoom, 1) + 48px); }
 body.mac.no-sidebar:not(.fullscreen) .brand {
-  width: var(--tile-w); justify-content: flex-end; padding: 0 8px 0 0;
-  border-bottom-color: var(--line); border-bottom-right-radius: 10px; }
+  width: var(--tile-w); justify-content: flex-end; padding-right: 8px; border-right-color: transparent;
+  border-bottom-right-radius: 10px; }
+/* The tile's edge and bottom, drawn only beside the strip: under the
+   window buttons the tile and the strip are one. */
+body.mac:not(.fullscreen) .brand::after {
+  content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: calc(var(--rail-w) - 1px);
+  border: solid var(--line); border-width: 0 1px 1px 0; border-bottom-right-radius: 10px;
+  opacity: 0; pointer-events: none; }
+body.mac.no-sidebar:not(.fullscreen) .brand::after { opacity: 1; }
 body.animate .sidebar { transition: flex-basis 0.2s ease, padding 0.2s ease; }
-body.animate .brand { transition: width 0.2s ease, padding 0.2s ease, border-color 0.2s ease, border-radius 0.2s ease; }
+body.animate .brand { transition: width 0.2s ease, padding 0.2s ease, border-color 0.2s ease; }
+body.animate .brand::after { transition: opacity 0.2s ease; }
+body.animate .wordmark { transition: opacity 0.15s ease 0.12s, visibility 0s linear 0s; }
+body.animate.no-sidebar .wordmark { transition: opacity 0.08s ease, visibility 0s linear 0.08s; }
 body.animate .sidebar > .search, body.animate .sidebar > .list {
   transition: opacity 0.15s ease 0.08s, visibility 0s linear 0s; }
 body.animate.no-sidebar .sidebar > .search, body.animate.no-sidebar .sidebar > .list {
