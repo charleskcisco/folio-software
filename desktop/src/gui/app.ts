@@ -294,9 +294,10 @@ function sidebarButton(extra: string): HTMLElement {
 
 // The sidebar hides as in Finder and Notes: ⌃⌘S on a Mac, Ctrl+\ elsewhere,
 // unless Settings > Hotkeys changes it. Remembered between launches.
-// While the sidebar slides, each open note's column keeps one width, the
-// narrower of before and after, so its text rewraps at most once rather
-// than on every frame of the slide.
+// While the sidebar slides, each open note's column takes its final
+// width at once and keeps it, so its text rewraps once, as the slide
+// starts, rather than on every frame or with a jump as it ends. Folding,
+// the column is wider than its side for a moment; the side clips it.
 let unfreezeTimer = 0;
 function toggleSidebar(show?: boolean) {
   const body = document.body;
@@ -305,16 +306,19 @@ function toggleSidebar(show?: boolean) {
     ? [...document.querySelectorAll<HTMLElement>(".pane .page")].filter((p) => p.offsetParent) : [];
   if (pages.length) {
     pages.forEach((p) => { p.style.width = ""; });
-    const before = pages.map((p) => p.offsetWidth);
     body.classList.remove("animate");
     body.classList.toggle("no-sidebar", hidden);
     const after = pages.map((p) => p.offsetWidth);
     body.classList.toggle("no-sidebar", !hidden);
     void body.offsetWidth;
     body.classList.add("animate");
-    pages.forEach((p, i) => { p.style.width = `${Math.min(before[i], after[i])}px`; });
+    pages.forEach((p, i) => { p.style.width = `${after[i]}px`; });
+    body.classList.add("sliding");
     clearTimeout(unfreezeTimer);
-    unfreezeTimer = window.setTimeout(() => pages.forEach((p) => { p.style.width = ""; }), 260);
+    unfreezeTimer = window.setTimeout(() => {
+      pages.forEach((p) => { p.style.width = ""; });
+      body.classList.remove("sliding");
+    }, 260);
   }
   body.classList.toggle("no-sidebar", hidden);
   localStorage.setItem("folio.sidebar", hidden ? "hidden" : "shown");
@@ -2368,7 +2372,7 @@ let zoom = Number(localStorage.getItem("folio.zoom")) || 1;
  *  toolbar's and the strip's own lines do. */
 let $corner: SVGSVGElement | null = null;
 function drawCorner() {
-  if (!isMac || !$toolbar) return;
+  if (!document.body.classList.contains("mac") || !$toolbar) return;
   const z = zoom * BASE_ZOOM;
   const railW = Math.round(46 * z) / z, tileW = Math.round(84 + 48 * z) / z, brandH = 48 / z;
   const bs = document.body.style;
