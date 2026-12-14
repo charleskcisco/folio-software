@@ -129,6 +129,19 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
         // Centred on the 51px first row of the sidebar and toolbar.
         config.traffic_light_position = Some(tauri::utils::config::LogicalPosition { x: 18.0, y: 27.0 });
     }
+    // Windows: no system title bar for the new interface either. It draws
+    // its own minimize, maximize and close at the end of its first row, as
+    // Firefox and Obsidian do; tao keeps the resize borders and the shadow.
+    #[cfg(target_os = "windows")]
+    if ui_mode() == "gui" {
+        config.decorations = false;
+    }
+    if ui_mode() == "gui" {
+        // The new interface works in a much smaller window than the classic
+        // one's terminal grid needs.
+        config.min_width = Some(760.0);
+        config.min_height = Some(480.0);
+    }
     if let Some((x, y)) = offset_from {
         // Cascade from the window it was opened from, as Mac apps do.
         config.x = Some(x + 28.0);
@@ -144,20 +157,73 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
         let wk_config = unsafe { WKWebViewConfiguration::new(mtm) };
         // NSWritingToolsBehaviorNone
         let _: () = unsafe { msg_send![&*wk_config, setWritingToolsBehavior: -1isize] };
-        tauri::WebviewWindowBuilder::from_config(app, &config)
+        let w = tauri::WebviewWindowBuilder::from_config(app, &config)
             .map_err(|e| e.to_string())?
             .with_webview_configuration(wk_config)
             .build()
             .map_err(|e| e.to_string())?;
+        fit_to_screen(&w);
     }
     #[cfg(not(target_os = "macos"))]
     {
-        tauri::WebviewWindowBuilder::from_config(app, &config)
+        let w = tauri::WebviewWindowBuilder::from_config(app, &config)
             .map_err(|e| e.to_string())?
             .build()
             .map_err(|e| e.to_string())?;
+        fit_to_screen(&w);
     }
     Ok(())
+}
+
+/// Shrink and move a new window so all of it is on its screen's usable
+/// area, inside the taskbar or the Dock.
+///
+/// The size in tauri.conf.json is in logical pixels, and a laptop screen
+/// at Windows' usual scaling is smaller than it sounds: 1920x1200 at 150%
+/// is 1280x800, less the taskbar, so a 760-high window plus its frame ran
+/// off the bottom.
+fn fit_to_screen(w: &tauri::WebviewWindow) {
+    let monitor = match w.current_monitor() {
+        Ok(Some(m)) => m,
+        _ => match w.primary_monitor() {
+            Ok(Some(m)) => m,
+            _ => return,
+        },
+    };
+    let area = monitor.work_area();
+    let (Ok(outer), Ok(inner), Ok(pos)) = (w.outer_size(), w.inner_size(), w.outer_position()) else {
+        return;
+    };
+    let (frame_w, frame_h) = (
+        outer.width.saturating_sub(inner.width),
+        outer.height.saturating_sub(inner.height),
+    );
+    let (area_w, area_h) = (area.size.width, area.size.height);
+    let (out_w, out_h) = (outer.width.min(area_w), outer.height.min(area_h));
+    let shrunk = out_w < outer.width || out_h < outer.height;
+    if shrunk {
+        let (in_w, in_h) = (out_w.saturating_sub(frame_w), out_h.saturating_sub(frame_h));
+        // A minimum bigger than the screen would stop the shrink.
+        let _ = w.set_min_size(Some(tauri::PhysicalSize::new(
+            in_w.min((760.0 * monitor.scale_factor()) as u32),
+            in_h.min((480.0 * monitor.scale_factor()) as u32),
+        )));
+        let _ = w.set_size(tauri::PhysicalSize::new(in_w, in_h));
+    }
+    // Centre a shrunk window; otherwise just pull it back on screen.
+    let (min_x, min_y) = (area.position.x, area.position.y);
+    let (max_x, max_y) = (
+        min_x + (area_w - out_w) as i32,
+        min_y + (area_h - out_h) as i32,
+    );
+    let (x, y) = if shrunk {
+        (min_x + (area_w - out_w) as i32 / 2, min_y + (area_h - out_h) as i32 / 2)
+    } else {
+        (pos.x.clamp(min_x, max_x), pos.y.clamp(min_y, max_y))
+    };
+    if shrunk || (x, y) != (pos.x, pos.y) {
+        let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    }
 }
 
 /// Open another window, optionally showing `note` first.

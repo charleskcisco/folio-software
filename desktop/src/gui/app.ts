@@ -18,6 +18,10 @@ type Fields = Record<string, string>;
 
 const isMac = navigator.platform.toUpperCase().includes("MAC");
 const MOD = isMac ? "⌘" : "Ctrl+";
+/** Windows: Folio draws its own window buttons (no system title bar). */
+const WIN_FRAME = (!isMac && navigator.platform.toUpperCase().startsWith("WIN")
+  && "__TAURI_INTERNALS__" in window)
+  || (!("__TAURI_INTERNALS__" in window) && new URLSearchParams(location.search).get("frame") === "win");
 const svc = new Service();
 
 // ── State ────────────────────────────────────────────────────────────────
@@ -122,6 +126,43 @@ function icon(name: keyof typeof ICON, size = 16): SVGElement {
   return wrap.firstChild as SVGElement;
 }
 
+// ── Window buttons (Windows) ─────────────────────────────────────────────
+// With no system title bar, the first row's far end carries minimize,
+// maximize and close, drawn like Windows' own. They sit wherever the
+// toolbar's end is: the toolbar, or the right-hand (or top) pane's head.
+
+const WIN_GLYPH = {
+  min: '<path d="M0 5.5h10"/>',
+  max: '<rect x="0.5" y="0.5" width="9" height="9"/>',
+  restore: '<rect x="0.5" y="2.5" width="7" height="7"/><path d="M2.5 2.5v-2h7v7h-2"/>',
+  close: '<path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/>',
+};
+
+function winGlyph(name: keyof typeof WIN_GLYPH): SVGElement {
+  const wrap = document.createElement("span");
+  wrap.innerHTML = `<svg aria-hidden="true" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1">${WIN_GLYPH[name]}</svg>`;
+  return wrap.firstChild as SVGElement;
+}
+
+function windowControls(): HTMLElement {
+  const win = async () => (await import("@tauri-apps/api/window")).getCurrentWindow();
+  const max = el("button", { class: "win-btn", "aria-label": "Maximize", title: "Maximize",
+    onClick: async () => (await win()).toggleMaximize() }, winGlyph("max"));
+  const showState = async () => {
+    const zoomed = await (await win()).isMaximized().catch(() => false);
+    max.replaceChildren(winGlyph(zoomed ? "restore" : "max"));
+    max.title = zoomed ? "Restore" : "Maximize";
+    max.setAttribute("aria-label", max.title);
+  };
+  win().then((w) => { w.onResized(() => { showState(); }); showState(); }).catch(() => {});
+  return el("div", { class: "win-controls" },
+    el("button", { class: "win-btn", "aria-label": "Minimize", title: "Minimize",
+      onClick: async () => (await win()).minimize() }, winGlyph("min")),
+    max,
+    el("button", { class: "win-btn close", "aria-label": "Close", title: "Close", onClick: closeWindow },
+      winGlyph("close")));
+}
+
 // ── Toasts ───────────────────────────────────────────────────────────────
 
 let toastTimer = 0;
@@ -158,7 +199,7 @@ let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: H
 
 function buildLayout() {
   document.body.innerHTML = "";
-  document.body.className = isMac ? "gui mac" : "gui";
+  document.body.className = WIN_FRAME ? "gui win-frame" : isMac ? "gui mac" : "gui";
   $search = el("input", {
     type: "search", placeholder: "Search notes", "aria-label": "Search notes",
     onInput: () => { S.query = $search.value; refreshList(); },
@@ -194,7 +235,8 @@ function buildLayout() {
   $showSidebar = sidebarButton("Show the sidebar", "show-sidebar");
   $toolbarEnd = el("div", { class: "toolbar-end" }, arrangeButton(),
     el("button", { class: "icon-btn plain toolbar-cmd", "aria-label": "Commands",
-      title: `Commands (${MOD}P)`, onClick: openPalette }, icon("terminal")));
+      title: `Commands (${MOD}P)`, onClick: openPalette }, icon("terminal")),
+    ...(WIN_FRAME ? [windowControls()] : []));
   $toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
     $showSidebar, $tabSlot, $crumb, $toolbarEnd);
   const toolbar = $toolbar;
