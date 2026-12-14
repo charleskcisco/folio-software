@@ -136,7 +136,6 @@ body.no-sidebar .brand { width: var(--rail-w); justify-content: center; padding:
 body.no-sidebar .brand-btns { margin-left: 0; }
 .foot-btn { white-space: nowrap; overflow: hidden; position: relative; }
 .foot-btn svg, .foot-btn .label { flex: none; }
-body.no-sidebar .foot { border-top-color: transparent; }
 body.no-sidebar .foot-btn .update-dot { position: absolute; left: 22px; top: 6px; margin: 0; }
 /* On a Mac the window buttons are wider than the strip, so folded, the
    first row stays wider than the strip, holding them and the button to
