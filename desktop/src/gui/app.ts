@@ -1860,10 +1860,11 @@ function appActions(): Command[] {
 /** Everything a hotkey can be set for: the palette's commands, then these. */
 function bindables(): Command[] { return [...commands(), ...appActions()]; }
 
-// As on the deck (^F, ^L, ^R, ^G), where a terminal allows it; ^N is the
-// deck's footnote key, but ⌘N is New Note here, so the footnote is ⌥⌘N.
+// As on the deck (^F, ^L, ^R, ^G), where a terminal allows it. The
+// footnote has no key by default (the deck's ^N is New Note here); set
+// one in Settings > Hotkeys.
 const DEFAULT_KEYS: Record<string, string> = {
-  find: "Mod+F", outline: "Mod+L", citation: "Mod+R", footnote: "Mod+Alt+N",
+  find: "Mod+F", outline: "Mod+L", citation: "Mod+R",
   keys: "Mod+G",
   // As in Finder and Notes on a Mac.
   sidebar: isMac ? "Mod+Ctrl+S" : "Mod+\\",
