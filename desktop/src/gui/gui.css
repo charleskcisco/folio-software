@@ -139,16 +139,25 @@ body.no-sidebar .brand-btns { margin-left: 0; }
 body.no-sidebar .foot { border-top-color: transparent; }
 body.no-sidebar .foot-btn .update-dot { position: absolute; left: 22px; top: 6px; margin: 0; }
 /* On a Mac the window buttons are wider than the strip, so folded, the
-   first row carries on as part of the toolbar: one bar across the window
-   holding the window buttons, the button to unfold, and the tabs, with
-   the strip below it, as in Finder. */
+   first row stays as a tile over the strip's top holding them and the
+   button to unfold. Its outline, rounded where it meets the toolbar's
+   line and again where that meets the strip, is one line drawn by
+   drawCorner() in app.ts (#corner), so the curves and the lines meet. */
 :root { --tile-w: var(--rail-w); }
-body.mac:not(.fullscreen) { --tile-w: calc(84px / var(--zoom, 1) + 48px); }
+body.mac:not(.fullscreen) { --tile-w: var(--tile-mac, calc(84px / var(--zoom, 1) + 48px)); }
 body.mac.no-sidebar:not(.fullscreen) .brand {
   width: var(--tile-w); justify-content: flex-end; padding-right: 8px;
-  background: var(--bg); border-width: 0 0 1px 0; }
+  background: transparent; border-width: 0; }
+#corner { position: fixed; top: 0; left: 0; z-index: 3; pointer-events: none; display: none; opacity: 0; }
+body.mac:not(.fullscreen) #corner { display: block; }
+body.mac.no-sidebar:not(.fullscreen) #corner { opacity: 1; }
+#corner .c-side { fill: var(--side); }
+#corner .c-bg { fill: var(--bg); }
+#corner .c-line { fill: none; stroke: var(--line); }
+body.animate #corner { transition: opacity 0.08s ease; }
+body.animate.no-sidebar #corner { transition: opacity 0.1s ease 0.12s; }
 body.animate .sidebar { transition: flex-basis 0.2s ease, padding 0.2s ease; }
-body.animate .brand { transition: width 0.2s ease, padding 0.2s ease, background-color 0.2s ease; }
+body.animate .brand { transition: width 0.2s ease, padding 0.2s ease; }
 body.animate .wordmark { transition: opacity 0.15s ease 0.12s, visibility 0s linear 0s; }
 body.animate.no-sidebar .wordmark { transition: opacity 0.08s ease, visibility 0s linear 0.08s; }
 body.animate .sidebar > .search, body.animate .sidebar > .list {

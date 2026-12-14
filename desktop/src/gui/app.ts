@@ -294,9 +294,29 @@ function sidebarButton(extra: string): HTMLElement {
 
 // The sidebar hides as in Finder and Notes: ⌃⌘S on a Mac, Ctrl+\ elsewhere,
 // unless Settings > Hotkeys changes it. Remembered between launches.
+// While the sidebar slides, each open note's column keeps one width, the
+// narrower of before and after, so its text rewraps at most once rather
+// than on every frame of the slide.
+let unfreezeTimer = 0;
 function toggleSidebar(show?: boolean) {
-  const hidden = show === undefined ? !document.body.classList.contains("no-sidebar") : !show;
-  document.body.classList.toggle("no-sidebar", hidden);
+  const body = document.body;
+  const hidden = show === undefined ? !body.classList.contains("no-sidebar") : !show;
+  const pages = body.classList.contains("animate") && hidden !== body.classList.contains("no-sidebar")
+    ? [...document.querySelectorAll<HTMLElement>(".pane .page")].filter((p) => p.offsetParent) : [];
+  if (pages.length) {
+    pages.forEach((p) => { p.style.width = ""; });
+    const before = pages.map((p) => p.offsetWidth);
+    body.classList.remove("animate");
+    body.classList.toggle("no-sidebar", hidden);
+    const after = pages.map((p) => p.offsetWidth);
+    body.classList.toggle("no-sidebar", !hidden);
+    void body.offsetWidth;
+    body.classList.add("animate");
+    pages.forEach((p, i) => { p.style.width = `${Math.min(before[i], after[i])}px`; });
+    clearTimeout(unfreezeTimer);
+    unfreezeTimer = window.setTimeout(() => pages.forEach((p) => { p.style.width = ""; }), 260);
+  }
+  body.classList.toggle("no-sidebar", hidden);
   localStorage.setItem("folio.sidebar", hidden ? "hidden" : "shown");
 }
 
@@ -2341,6 +2361,41 @@ const ZOOMS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 // better on a laptop than the full size did.
 const BASE_ZOOM = 0.9;
 let zoom = Number(localStorage.getItem("folio.zoom")) || 1;
+/** Folded on a Mac: the corner tile's outline, one path from the top of
+ *  its edge, round into the toolbar's line, along it, and round down into
+ *  the strip's edge, so the curves and the lines meet. The sizes are set
+ *  here too, to whole points, so the lines fall on whole pixels as the
+ *  toolbar's and the strip's own lines do. */
+let $corner: SVGSVGElement | null = null;
+function drawCorner() {
+  if (!isMac || !$toolbar) return;
+  const z = zoom * BASE_ZOOM;
+  const railW = Math.round(46 * z) / z, tileW = Math.round(84 + 48 * z) / z, brandH = 48 / z;
+  const bs = document.body.style;
+  bs.setProperty("--rail-w", `${railW}px`);
+  bs.setProperty("--brand-h", `${brandH}px`);
+  bs.setProperty("--tile-mac", `${tileW}px`);
+  // A 1px line as the toolbar's is actually drawn, zoomed.
+  const h = parseFloat(getComputedStyle($toolbar).borderBottomWidth) || 1;
+  const r = 10, W = tileW + 4, H = brandH + r + 4;
+  const xt = tileW - h / 2, xs = railW - h / 2, y = brandH - h / 2;
+  if (!$corner) {
+    $corner = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    $corner.id = "corner";
+    $corner.setAttribute("aria-hidden", "true");
+    $corner.innerHTML = '<path class="c-side"/><path class="c-bg"/><path class="c-line"/>';
+    document.body.append($corner);
+  }
+  $corner.setAttribute("width", String(W));
+  $corner.setAttribute("height", String(H));
+  $corner.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const [side, bg, line] = [...$corner.querySelectorAll("path")];
+  const arcIn = `A${r} ${r} 0 0 1 ${xt - r} ${y}`, arcDown = `A${r} ${r} 0 0 0 ${xs} ${y + r}`;
+  side.setAttribute("d", `M0 0H${xt}V${y - r}${arcIn}H${xs + r}${arcDown}V${H}H0Z`);
+  bg.setAttribute("d", `M${xt} 0H${W}V${H}H${xs}V${y + r}A${r} ${r} 0 0 1 ${xs + r} ${y}H${xt - r}A${r} ${r} 0 0 0 ${xt} ${y - r}Z`);
+  line.setAttribute("d", `M${xt} 0V${y - r}${arcIn}H${xs + r}${arcDown}V${H}M${xt - r} ${y}H${W}`);
+  line.setAttribute("stroke-width", String(h));
+}
 async function applyZoom(z: number) {
   zoom = Math.min(2, Math.max(0.67, z));
   if (zoom === 1) localStorage.removeItem("folio.zoom"); else localStorage.setItem("folio.zoom", String(zoom));
@@ -2352,6 +2407,7 @@ async function applyZoom(z: number) {
   } else {
     (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = String(actual);
   }
+  requestAnimationFrame(drawCorner);
 }
 function stepZoom(dir: 1 | -1 | 0) {
   if (dir === 0) { applyZoom(1); toast("Zoom 100%", 1200); return; }
@@ -2837,6 +2893,7 @@ export async function start() {
   const fullScreen = () => document.body.classList.toggle("fullscreen",
     Math.abs(window.innerWidth - screen.width) < 2 && Math.abs(window.innerHeight - screen.height) < 2);
   window.addEventListener("resize", fullScreen);
+  window.addEventListener("resize", drawCorner);
   fullScreen();
   // Back from another app -- the PDF just opened, File Explorer -- with
   // nothing focused, the keyboard would go nowhere: give it to the note.
