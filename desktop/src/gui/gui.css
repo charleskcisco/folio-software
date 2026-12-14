@@ -66,16 +66,18 @@ input, textarea { font: inherit; color: inherit; }
 }
 /* The sidebar's first row, laid over its top: the same height as the
    toolbar beside it, so the two rows and their lines meet. */
-:root { --brand-h: 51px; }
+:root { --brand-h: 48px; }
+/* A 1px line as actually drawn: zoomed, it can come out thinner, and
+   the corner pieces below must meet the lines exactly. Set from app.ts. */
+:root { --hair: 1px; }
 /* The outline of the round buttons, the + and the count, alike. */
 :root { --chip-line: color-mix(in srgb, var(--muted) 35%, transparent); }
-body.mac { --brand-h: calc(51px / var(--zoom, 1)); }
+body.mac { --brand-h: calc(48px / var(--zoom, 1)); }
 .brand {
   position: fixed; top: 0; left: 0; z-index: 4; box-sizing: border-box;
   width: var(--sidebar-w, 260px); height: var(--brand-h);
   display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 18px;
-  background: var(--side); border: solid var(--line); border-width: 0 1px 1px 0;
-  border-bottom-color: transparent; overflow: hidden;
+  background: var(--side); border: solid var(--line); border-width: 0 1px 0 0; overflow: hidden;
 }
 .brand-space { flex: none; height: var(--brand-h); }
 .brand-btns { margin-left: auto; }
@@ -145,24 +147,25 @@ body.no-sidebar .foot-btn .update-dot { position: absolute; left: 22px; top: 6px
 :root { --tile-w: var(--rail-w); }
 body.mac:not(.fullscreen) { --tile-w: calc(84px / var(--zoom, 1) + 48px); }
 body.mac.no-sidebar:not(.fullscreen) .brand {
-  width: var(--tile-w); justify-content: flex-end; padding-right: 8px; border-right-color: transparent;
+  width: var(--tile-w); justify-content: flex-end; padding-right: 8px; border-right-width: 0;
   border-bottom-right-radius: 10px; }
 /* The tile's edge and bottom, drawn only beside the strip: under the
    window buttons the tile and the strip are one. */
 body.mac:not(.fullscreen) .brand::after {
-  content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: calc(var(--rail-w) - 1px);
-  border: solid var(--line); border-width: 0 1px 1px 0; border-bottom-right-radius: 10px;
+  content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: calc(var(--rail-w) - var(--hair));
+  border: solid var(--line); border-width: 0 var(--hair) var(--hair) 0; border-bottom-right-radius: 10px;
   opacity: 0; pointer-events: none; }
 body.mac.no-sidebar:not(.fullscreen) .brand::after { opacity: 1; }
 /* Where the strip meets the tile's bottom, the content's corner is
    rounded like the tile's, not square. */
 .main { position: relative; }
 body.mac:not(.fullscreen) .main::before, body.mac:not(.fullscreen) .main::after {
-  content: ""; position: absolute; z-index: 3; left: -1px; top: calc(var(--brand-h) - 1px);
+  content: ""; position: absolute; z-index: 5;
+  left: calc(-1 * var(--hair)); top: calc(var(--brand-h) - var(--hair));
   width: 11px; height: 11px; box-sizing: border-box; pointer-events: none; opacity: 0; }
 body.mac:not(.fullscreen) .main::before { background: var(--side); }
 body.mac:not(.fullscreen) .main::after {
-  background: var(--bg); border: solid var(--line); border-width: 1px 0 0 1px; border-top-left-radius: 10px; }
+  background: var(--bg); border: solid var(--line); border-width: var(--hair) 0 0 var(--hair); border-top-left-radius: 10px; }
 body.mac.no-sidebar:not(.fullscreen) .main::before, body.mac.no-sidebar:not(.fullscreen) .main::after { opacity: 1; }
 body.animate .main::before, body.animate .main::after { transition: opacity 0.2s ease; }
 body.animate .sidebar { transition: flex-basis 0.2s ease, padding 0.2s ease; }
@@ -185,7 +188,7 @@ body.resizing .sidebar { transition: none; }
 }
 .resizer:hover, body.resizing .resizer { background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px); }
 body.resizing { cursor: col-resize; user-select: none; }
-.toolbar { display: flex; align-items: center; gap: 10px; padding: 10px 18px; min-height: 30px; border-bottom: 1px solid var(--line); }
+.toolbar { display: flex; align-items: center; gap: 10px; padding: 10px 18px; min-height: 27px; border-bottom: 1px solid var(--line); }
 .crumb { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-slot { display: contents; }
 .tab-slot:has(> .tabs:not([hidden])) + .crumb:empty { flex: 0; }
@@ -211,7 +214,7 @@ body.mac.no-sidebar:not(.fullscreen) .toolbar,
 body.mac.no-sidebar:not(.fullscreen) .panes.split .pane:first-child .pane-head {
   padding-left: calc(var(--tile-w) - var(--rail-w) + 12px); }
 body.mac .toolbar, body.mac .panes.split .pane-head {
-  box-sizing: border-box; min-height: calc(51px / var(--zoom, 1)); padding-top: 0; padding-bottom: 0;
+  box-sizing: border-box; min-height: var(--brand-h); padding-top: 0; padding-bottom: 0;
 }
 
 /* Panes: one document, or two side by side or one above the other. */
@@ -222,7 +225,7 @@ body.mac .toolbar, body.mac .panes.split .pane-head {
 .pane-head { display: none; }
 /* A pane's tab row matches the toolbar it replaces. */
 .panes.split .pane-head {
-  display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 10px 18px;
+  display: flex; align-items: center; gap: 10px; min-height: 27px; padding: 10px 18px;
   border-bottom: 1px solid var(--line);
 }
 .panes.split .pane-head .tabs { flex: 1; }

@@ -127,7 +127,7 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
         config.title_bar_style = tauri::TitleBarStyle::Overlay;
         config.hidden_title = true;
         // Centred on the 51px first row of the sidebar and toolbar.
-        config.traffic_light_position = Some(tauri::utils::config::LogicalPosition { x: 18.0, y: 27.0 });
+        config.traffic_light_position = Some(tauri::utils::config::LogicalPosition { x: 18.0, y: 25.5 });
     }
     // Windows: no system title bar for the new interface either. It draws
     // its own minimize, maximize and close at the end of its first row, as
