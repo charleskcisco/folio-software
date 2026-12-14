@@ -94,6 +94,15 @@ function el<K extends keyof HTMLElementTagNameMap>(
   tag: K, props: Record<string, any> = {}, ...children: (Node | string | null | undefined | false)[]
 ): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
+  // Fields here hold searches, file names, keys and the like, not prose:
+  // the Mac's autocorrect would turn "bup" into "but" as focus leaves the
+  // field, so it and its spelling marks stay off unless a field asks.
+  if (tag === "input" || tag === "textarea") {
+    node.setAttribute("autocorrect", "off");
+    node.setAttribute("autocapitalize", "off");
+    node.setAttribute("autocomplete", "off");
+    node.setAttribute("spellcheck", "false");
+  }
   for (const [k, v] of Object.entries(props)) {
     if (v === undefined || v === null || v === false) continue;
     if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
