@@ -67,9 +67,6 @@ input, textarea { font: inherit; color: inherit; }
 /* The sidebar's first row, laid over its top: the same height as the
    toolbar beside it, so the two rows and their lines meet. */
 :root { --brand-h: 48px; }
-/* A 1px line as actually drawn: zoomed, it can come out thinner, and
-   the corner pieces below must meet the lines exactly. Set from app.ts. */
-:root { --hair: 1px; }
 /* The outline of the round buttons, the + and the count, alike. */
 :root { --chip-line: color-mix(in srgb, var(--muted) 35%, transparent); }
 body.mac { --brand-h: calc(48px / var(--zoom, 1)); }
@@ -141,36 +138,17 @@ body.no-sidebar .brand-btns { margin-left: 0; }
 .foot-btn svg, .foot-btn .label { flex: none; }
 body.no-sidebar .foot { border-top-color: transparent; }
 body.no-sidebar .foot-btn .update-dot { position: absolute; left: 22px; top: 6px; margin: 0; }
-/* On a Mac the window buttons are wider than the strip, so folded the
-   first row stays as a tile over the strip's top holding them and the
-   button to unfold, its edge and bottom lined like Obsidian's. */
+/* On a Mac the window buttons are wider than the strip, so folded, the
+   first row carries on as part of the toolbar: one bar across the window
+   holding the window buttons, the button to unfold, and the tabs, with
+   the strip below it, as in Finder. */
 :root { --tile-w: var(--rail-w); }
 body.mac:not(.fullscreen) { --tile-w: calc(84px / var(--zoom, 1) + 48px); }
 body.mac.no-sidebar:not(.fullscreen) .brand {
-  width: var(--tile-w); justify-content: flex-end; padding-right: 8px; border-right-width: 0;
-  border-bottom-right-radius: 10px; }
-/* The tile's edge and bottom, drawn only beside the strip: under the
-   window buttons the tile and the strip are one. */
-body.mac:not(.fullscreen) .brand::after {
-  content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: calc(var(--rail-w) - var(--hair));
-  border: solid var(--line); border-width: 0 var(--hair) var(--hair) 0; border-bottom-right-radius: 10px;
-  opacity: 0; pointer-events: none; }
-body.mac.no-sidebar:not(.fullscreen) .brand::after { opacity: 1; }
-/* Where the strip meets the tile's bottom, the content's corner is
-   rounded like the tile's, not square. */
-.main { position: relative; }
-body.mac:not(.fullscreen) .main::before, body.mac:not(.fullscreen) .main::after {
-  content: ""; position: absolute; z-index: 5;
-  left: calc(-1 * var(--hair)); top: calc(var(--brand-h) - var(--hair));
-  width: 11px; height: 11px; box-sizing: border-box; pointer-events: none; opacity: 0; }
-body.mac:not(.fullscreen) .main::before { background: var(--side); }
-body.mac:not(.fullscreen) .main::after {
-  background: var(--bg); border: solid var(--line); border-width: var(--hair) 0 0 var(--hair); border-top-left-radius: 10px; }
-body.mac.no-sidebar:not(.fullscreen) .main::before, body.mac.no-sidebar:not(.fullscreen) .main::after { opacity: 1; }
-body.animate .main::before, body.animate .main::after { transition: opacity 0.2s ease; }
+  width: var(--tile-w); justify-content: flex-end; padding-right: 8px;
+  background: var(--bg); border-width: 0 0 1px 0; }
 body.animate .sidebar { transition: flex-basis 0.2s ease, padding 0.2s ease; }
-body.animate .brand { transition: width 0.2s ease, padding 0.2s ease, border-color 0.2s ease; }
-body.animate .brand::after { transition: opacity 0.2s ease; }
+body.animate .brand { transition: width 0.2s ease, padding 0.2s ease, background-color 0.2s ease; }
 body.animate .wordmark { transition: opacity 0.15s ease 0.12s, visibility 0s linear 0s; }
 body.animate.no-sidebar .wordmark { transition: opacity 0.08s ease, visibility 0s linear 0.08s; }
 body.animate .sidebar > .search, body.animate .sidebar > .list {

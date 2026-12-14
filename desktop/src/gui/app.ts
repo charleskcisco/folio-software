@@ -2341,13 +2341,6 @@ const ZOOMS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 // better on a laptop than the full size did.
 const BASE_ZOOM = 0.9;
 let zoom = Number(localStorage.getItem("folio.zoom")) || 1;
-/** How wide a 1px line is actually drawn, zoomed: --hair, for the pieces
- *  that must meet the toolbar's and the strip's lines exactly. */
-function measureHair() {
-  if (!$toolbar) return;
-  const w = getComputedStyle($toolbar).borderBottomWidth;
-  if (w) document.documentElement.style.setProperty("--hair", w);
-}
 async function applyZoom(z: number) {
   zoom = Math.min(2, Math.max(0.67, z));
   if (zoom === 1) localStorage.removeItem("folio.zoom"); else localStorage.setItem("folio.zoom", String(zoom));
@@ -2359,7 +2352,6 @@ async function applyZoom(z: number) {
   } else {
     (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = String(actual);
   }
-  requestAnimationFrame(measureHair);
 }
 function stepZoom(dir: 1 | -1 | 0) {
   if (dir === 0) { applyZoom(1); toast("Zoom 100%", 1200); return; }
@@ -2845,7 +2837,6 @@ export async function start() {
   const fullScreen = () => document.body.classList.toggle("fullscreen",
     Math.abs(window.innerWidth - screen.width) < 2 && Math.abs(window.innerHeight - screen.height) < 2);
   window.addEventListener("resize", fullScreen);
-  window.addEventListener("resize", measureHair);
   fullScreen();
   // Back from another app -- the PDF just opened, File Explorer -- with
   // nothing focused, the keyboard would go nowhere: give it to the note.
