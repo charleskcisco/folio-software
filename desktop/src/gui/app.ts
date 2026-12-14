@@ -211,7 +211,7 @@ function shortDate(epochSecs: number): string {
 
 let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: HTMLElement,
   $panes: HTMLElement, $divider: HTMLElement, $tabSlot: HTMLElement,
-  $toolbar: HTMLElement, $toolbarEnd: HTMLElement, $showSidebar: HTMLElement, $settingsBtn: HTMLElement,
+  $toolbar: HTMLElement, $toolbarEnd: HTMLElement, $settingsBtn: HTMLElement,
   $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement,
   $findBar: HTMLElement;
 
@@ -234,10 +234,14 @@ function buildLayout() {
       const next = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
       if (next) { e.preventDefault(); next.focus(); }
     } });
+  // The first row sits over the sidebar's top rather than inside it, so
+  // that folded on a Mac it can stay wider than the strip, holding the
+  // window buttons and the button to unfold it, as Obsidian does.
+  const brand = el("div", { class: "brand", "data-tauri-drag-region": "" },
+    el("span", { class: "wordmark", text: "Folio", "data-tauri-drag-region": "" }),
+    el("span", { class: "brand-btns" }, sidebarButton("brand-toggle")));
   const sidebar = el("aside", { class: "sidebar", id: "sidebar" },
-    el("div", { class: "brand", "data-tauri-drag-region": "" },
-      el("span", { class: "wordmark", text: "Folio", "data-tauri-drag-region": "" }),
-      el("span", { class: "brand-btns" }, sidebarButton("brand-toggle"))),
+    el("div", { class: "brand-space", "data-tauri-drag-region": "" }),
     el("label", { class: "search" }, icon("search", 15), $search),
     $list,
     el("div", { class: "foot" },
@@ -250,15 +254,12 @@ function buildLayout() {
   );
   $crumb = el("div", { class: "crumb", "data-tauri-drag-region": "" });
   $tabSlot = el("div", { class: "tab-slot" });
-  // On a Mac the window buttons fill the strip's first row, so there the
-  // button to bring the sidebar back sits beside them, as in Finder.
-  $showSidebar = sidebarButton("show-sidebar");
   $toolbarEnd = el("div", { class: "toolbar-end" }, arrangeButton(),
     el("button", { class: "icon-btn plain toolbar-cmd", "aria-label": "Commands",
       title: `Commands (${MOD}P)`, onClick: openPalette }, icon("terminal")),
     ...(WIN_FRAME ? [windowControls()] : []));
   $toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
-    $showSidebar, $tabSlot, $crumb, $toolbarEnd);
+    $tabSlot, $crumb, $toolbarEnd);
   const toolbar = $toolbar;
   $banner = el("div", { class: "banner", hidden: true });
   $findBar = el("div", { class: "findbar", hidden: true });
@@ -274,13 +275,12 @@ function buildLayout() {
   $status = el("footer", { class: "status" });
   $main = el("main", { class: "main" }, toolbar, $banner, $findBar,
     el("div", { class: "body-row" }, $panes, empty, $panel), $status);
-  document.body.append(sidebar, $main,
+  document.body.append(sidebar, $main, brand,
     el("div", { id: "overlay", hidden: true }),
     el("div", { id: "toast", role: "status", hidden: true }));
 }
 
-/** The sidebar's show/hide button: in its first row, or, collapsed on a
- *  Mac, in the toolbar just right of the window buttons. Its tooltip names the key, read on
+/** The sidebar's show/hide button, at the right of its first row. Its tooltip names the key, read on
  *  hover so a key changed in Settings shows. */
 function sidebarButton(extra: string): HTMLElement {
   const label = () => document.body.classList.contains("no-sidebar") ? "Show the sidebar" : "Hide the sidebar";
@@ -347,10 +347,8 @@ function placeChrome() {
   const inPanes = panes.length > 1 && S.view === "editor";
   $toolbar.hidden = inPanes;
   if (inPanes) {
-    panes[0].head.prepend($showSidebar);
     (splitDir === "row" ? panes[1] : panes[0]).head.append($toolbarEnd);
   } else {
-    $toolbar.prepend($showSidebar);
     $toolbar.append($toolbarEnd);
   }
 }

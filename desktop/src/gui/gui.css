@@ -64,10 +64,21 @@ input, textarea { font: inherit; color: inherit; }
   background: var(--side); border-right: 1px solid var(--line);
   padding: 0 12px 12px; box-sizing: border-box;
 }
-/* The same height as the toolbar beside it, so the two rows line up. */
-.brand { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; min-height: 51px; flex: none; }
-/* On a Mac the first row holds the window buttons, so it keeps their height at any zoom. */
-body.mac .brand { min-height: calc(51px / var(--zoom, 1)); }
+/* The sidebar's first row, laid over its top: the same height as the
+   toolbar beside it, so the two rows and their lines meet. */
+:root { --brand-h: 51px; }
+/* The outline of the round buttons, the + and the count, alike. */
+:root { --chip-line: color-mix(in srgb, var(--muted) 35%, transparent); }
+body.mac { --brand-h: calc(51px / var(--zoom, 1)); }
+.brand {
+  position: fixed; top: 0; left: 0; z-index: 4; box-sizing: border-box;
+  width: var(--sidebar-w, 260px); height: var(--brand-h);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 18px;
+  background: var(--side); border: solid var(--line); border-width: 0 1px 1px 0;
+  border-bottom-color: transparent; overflow: hidden;
+}
+.brand-space { flex: none; height: var(--brand-h); }
+.brand-btns { margin-left: auto; }
 .wordmark { font: 600 21px var(--display); }
 .icon-btn {
   width: 30px; height: 30px; border-radius: 7px; border: 1px solid var(--line);
@@ -86,7 +97,7 @@ body.mac .brand { min-height: calc(51px / var(--zoom, 1)); }
 /* The Notes heading carries the new-note button at its end. */
 .heading.with-btn { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; padding-bottom: 0; padding-right: 2px; }
 /* Outlined in a circle, like the count chip, so it reads as a button. */
-.icon-btn.plain.heading-btn { width: 20px; height: 20px; padding: 0; border: 1px solid color-mix(in srgb, var(--muted) 45%, transparent); border-radius: 50%; }
+.icon-btn.plain.heading-btn { width: 20px; height: 20px; padding: 0; border: 1px solid var(--chip-line); border-radius: 50%; }
 .icon-btn.plain.heading-btn:hover { color: var(--fg); background: var(--sel); }
 .row {
   display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
@@ -119,18 +130,22 @@ body.no-sidebar .sidebar { flex-basis: var(--rail-w); padding-left: 6px; padding
 body.no-sidebar .sidebar > .search, body.no-sidebar .sidebar > .list, body.no-sidebar .resizer {
   opacity: 0; visibility: hidden; pointer-events: none; }
 body.no-sidebar .wordmark, body.no-sidebar .brand-btns .icon-btn:not(.brand-toggle) { display: none; }
-body.no-sidebar .brand { justify-content: center; padding: 0; }
+body.no-sidebar .brand { width: var(--rail-w); justify-content: center; padding: 0; }
+body.no-sidebar .brand-btns { margin-left: 0; }
 .foot-btn { white-space: nowrap; overflow: hidden; position: relative; }
 .foot-btn svg, .foot-btn .label { flex: none; }
 body.no-sidebar .foot { border-top-color: transparent; }
 body.no-sidebar .foot-btn .update-dot { position: absolute; left: 22px; top: 6px; margin: 0; }
-/* On a Mac the window buttons fill the strip's first row, so the button
-   to bring the sidebar back sits in the toolbar beside them; elsewhere
-   the strip's first row keeps it. */
-.show-sidebar { display: none; }
-body.mac.no-sidebar:not(.fullscreen) .show-sidebar { display: inline-flex; flex: none; }
-body.mac.no-sidebar:not(.fullscreen) .brand-btns { display: none; }
+/* On a Mac the window buttons are wider than the strip, so folded the
+   first row stays as a tile over the strip's top holding them and the
+   button to unfold, its edge and bottom lined like Obsidian's. */
+:root { --tile-w: var(--rail-w); }
+body.mac:not(.fullscreen) { --tile-w: calc(84px / var(--zoom, 1) + 48px); }
+body.mac.no-sidebar:not(.fullscreen) .brand {
+  width: var(--tile-w); justify-content: flex-end; padding: 0 8px 0 0;
+  border-bottom-color: var(--line); border-bottom-right-radius: 10px; }
 body.animate .sidebar { transition: flex-basis 0.2s ease, padding 0.2s ease; }
+body.animate .brand { transition: width 0.2s ease, padding 0.2s ease, border-color 0.2s ease, border-radius 0.2s ease; }
 body.animate .sidebar > .search, body.animate .sidebar > .list {
   transition: opacity 0.15s ease 0.08s, visibility 0s linear 0s; }
 body.animate.no-sidebar .sidebar > .search, body.animate.no-sidebar .sidebar > .list {
@@ -138,7 +153,7 @@ body.animate.no-sidebar .sidebar > .search, body.animate.no-sidebar .sidebar > .
 body.animate .toolbar, body.animate .panes.split .pane:first-child .pane-head { transition: padding-left 0.2s ease; }
 body.resizing .sidebar { transition: none; }
 @media (prefers-reduced-motion: reduce) {
-  body.animate .sidebar, body.animate .sidebar > *, body.animate .toolbar, body.animate .pane-head { transition: none !important; }
+  body.animate .sidebar, body.animate .sidebar > *, body.animate .brand, body.animate .toolbar, body.animate .pane-head { transition: none !important; }
 }
 .resizer {
   position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; z-index: 5;
@@ -167,10 +182,10 @@ body.win-frame .toolbar-end { align-self: stretch; margin: -10px -18px -10px aut
    the sidebar, or, with the sidebar hidden, over the toolbar or the first
    side's tab row. Zoomed (⌘+/⌘-), the page scales but those buttons don't: --zoom keeps
    the room for them, and the row's height, the same on screen. */
-body.mac:not(.fullscreen) .brand { padding-left: calc(84px / var(--zoom, 1)); }
+body.mac:not(.fullscreen) .brand { padding-left: calc(12px + 84px / var(--zoom, 1)); }
 body.mac.no-sidebar:not(.fullscreen) .toolbar,
 body.mac.no-sidebar:not(.fullscreen) .panes.split .pane:first-child .pane-head {
-  padding-left: max(18px, calc(90px / var(--zoom, 1) - var(--rail-w))); }
+  padding-left: calc(var(--tile-w) - var(--rail-w) + 12px); }
 body.mac .toolbar, body.mac .panes.split .pane-head {
   box-sizing: border-box; min-height: calc(51px / var(--zoom, 1)); padding-top: 0; padding-bottom: 0;
 }
@@ -248,7 +263,7 @@ body.dragging-tab, body.dragging-tab * { cursor: grabbing !important; user-selec
 /* Commands: the palette's symbol, as the deck's terminal prompt. */
 .toolbar-cmd { flex: none; }
 .toolbar-cmd:hover, .arrange-btn:hover,
-.brand-toggle:hover, .show-sidebar:hover { background: var(--sel); color: var(--fg); }
+.brand-toggle:hover { background: var(--sel); color: var(--fg); }
 kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--muted); }
 .link { border: 0; background: transparent; color: var(--accent); padding: 0; font-weight: 500; }
 .banner, .findbar {
@@ -365,7 +380,7 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .update-banner span:nth-child(2) { flex: 1; }
 .status .count {
   display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px 0 8px;
-  border: 1px solid var(--line); border-radius: 999px; background: transparent;
+  border: 1px solid var(--chip-line); border-radius: 999px; background: transparent;
   color: inherit; font: inherit; cursor: pointer;
 }
 .status .count:hover { color: var(--fg); background: var(--sel); }
