@@ -68,6 +68,8 @@ _SETTINGS = {
     "interface": lambda v: v in ("gui", "terminal"),
     "spell_underline": lambda v: isinstance(v, bool),
     "editor_font": lambda v: isinstance(v, str) and len(v) < 100,
+    # Desktop: how wide the writing column runs before it wraps.
+    "line_width": lambda v: v in ("narrow", "medium", "wide", "full"),
     "export_font": lambda v: isinstance(v, str) and len(v) < 100,
     # Desktop sidebar: each note by its file name or its frontmatter title.
     "sidebar_label": lambda v: v in ("name", "title"),

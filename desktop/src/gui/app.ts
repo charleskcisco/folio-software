@@ -37,6 +37,7 @@ const S = {
   frontmatterProps: [] as string[],
   scheme: "dark" as Scheme,
   font: "",                               // "" is De Gruyter Serif
+  lineWidth: "medium" as LineWidth,
   spellLang: "",
   spellUnderline: true,
   pdfEngine: "typst",
@@ -2398,6 +2399,13 @@ function watchFades() {
 }
 new MutationObserver(() => requestAnimationFrame(watchFades)).observe(document.body, { childList: true, subtree: true });
 
+/** The writing column's widest, by the Line width setting. */
+type LineWidth = "narrow" | "medium" | "wide" | "full";
+const LINE_WIDTHS: Record<LineWidth, string> = { narrow: "580px", medium: "700px", wide: "900px", full: "none" };
+function applyLineWidth(w: LineWidth) {
+  document.body.style.setProperty("--page-w", LINE_WIDTHS[w] ?? LINE_WIDTHS.medium);
+}
+
 async function applyZoom(z: number) {
   zoom = Math.min(2, Math.max(0.67, z));
   if (zoom === 1) localStorage.removeItem("folio.zoom"); else localStorage.setItem("folio.zoom", String(zoom));
@@ -2774,6 +2782,12 @@ async function openSettings() {
     } }), "The terminal-style interface, as on the writerdeck."),
     el("h3", { text: "Editing" }),
     fontRow(),
+    settingRow("Line width", segmented("Line width",
+      [["narrow", "Narrow"], ["medium", "Medium"], ["wide", "Wide"], ["full", "Full"]], S.lineWidth, (v) => {
+        S.lineWidth = v as LineWidth;
+        applyLineWidth(S.lineWidth);
+        setSetting("line_width", v);
+      }), "How wide the text runs before it wraps. Full fills the pane."),
     settingRow("Save automatically", segmented("Save automatically",
       [[true, "On"], [false, "Off"]], S.autosaveSecs > 0, (on) => {
         S.autosaveSecs = on ? 30 : 0;
@@ -2878,6 +2892,8 @@ export async function start() {
   applyTheme(cfg.color_scheme);
   S.font = typeof cfg.editor_font === "string" ? cfg.editor_font : "";
   applyFont(S.font);
+  S.lineWidth = cfg.line_width in LINE_WIDTHS ? cfg.line_width : "medium";
+  applyLineWidth(S.lineWidth);
   window.addEventListener("keydown", onCommandKey, true);
   // Scroll bars brighten while their surface scrolls (see gui.css).
   const scrollTimers = new WeakMap<Element, number>();
