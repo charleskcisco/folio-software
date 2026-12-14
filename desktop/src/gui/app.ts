@@ -68,7 +68,9 @@ let doc: Doc | null = null;     // the active tab's note
 // editor state -- text, cursor, undo history, folds. The shown tab's state
 // lives in the editor itself (state: null). A tab is saved when it is put
 // aside, so only the shown one can have unsaved typing.
-type Tab = { doc: Doc; state: EditorState | null; scroll: number };
+// back/fwd: the notes this tab showed before and after the one it shows,
+// as in a browser tab (most recent last in back, next first in fwd).
+type Tab = { doc: Doc; state: EditorState | null; scroll: number; back?: string[]; fwd?: string[] };
 type Pane = {
   root: HTMLElement; head: HTMLElement; $tabs: HTMLElement;
   $editorWrap: HTMLElement; $details: HTMLElement; editor: Editor;
@@ -823,7 +825,8 @@ async function switchTab(i: number) {
 /** Open a note: in the shown tab ("here"), or a new tab beside it. A note
  *  already open in a tab of this pane is switched to rather than opened
  *  twice; one open in the other pane shares its text. */
-async function openNote(path: string, where: "here" | "tab" = "here") {
+async function openNote(path: string, where: "here" | "tab" = "here",
+                        hist?: { back: string[]; fwd: string[] }) {
   const open = cur.tabs.findIndex((t) => t.doc.path === path);
   if (open >= 0) { await switchTab(open); return; }
   try {
@@ -852,6 +855,8 @@ async function openNote(path: string, where: "here" | "tab" = "here") {
     } else {
       const old = cur.tabs[cur.active];
       if (!(await releaseDoc(old.doc, currentText(), holders(old.doc).length === 1))) return;
+      tab.back = hist ? hist.back : [...(old.back ?? []), old.doc.path].slice(-50);
+      tab.fwd = hist ? hist.fwd : [];
       cur.tabs[cur.active] = tab;
       display(cur.active);
     }
@@ -877,6 +882,22 @@ async function releaseDoc(d: Doc, text: string, last = true): Promise<boolean> {
   }
   if (last) await svc.call("notes.close", { path: d.path, text }).catch(() => {});
   return true;
+}
+
+/** Back or forward through the notes the current tab has shown, skipping
+ *  any since deleted. A note already open in another tab here is switched
+ *  to instead, leaving this tab's history as it was. */
+async function tabHistory(dir: -1 | 1) {
+  const t = cur.tabs[cur.active];
+  if (!t || S.view !== "editor") return;
+  const exists = (p: string) => S.notes.some((n) => n.path === p);
+  const back = (t.back ?? []).filter(exists), fwd = (t.fwd ?? []).filter(exists);
+  const path = dir < 0 ? back.pop() : fwd.shift();
+  if (!path) { t.back = back; t.fwd = fwd; renderTabs(); return; }
+  if (cur.tabs.some((x) => x.doc.path === path)) { await openNote(path); return; }
+  await openNote(path, "here", dir < 0
+    ? { back, fwd: [t.doc.path, ...fwd] }
+    : { back: [...back, t.doc.path], fwd });
 }
 
 /** Close tab i of a pane (the focused one unless given), saving it first.
@@ -964,6 +985,14 @@ function renderPaneTabs(p: Pane) {
   const $t = p.$tabs;
   $t.innerHTML = "";
   $t.hidden = !p.tabs.length;
+  const at = p.tabs[p.active];
+  const navBtn = (dir: -1 | 1) => el("button", {
+    class: "icon-btn plain tab-nav-btn" + (dir < 0 ? " back" : ""),
+    "aria-label": dir < 0 ? "Back" : "Forward",
+    title: `${dir < 0 ? "Back" : "Forward"} (${formatCombo(keyFor(dir < 0 ? "back" : "forward")) || "no key"})`,
+    disabled: !((dir < 0 ? at?.back : at?.fwd)?.length),
+    onClick: () => { focusPane(p); tabHistory(dir); } }, icon("chevron", 14));
+  if (p.tabs.length) $t.append(el("span", { class: "tab-nav" }, navBtn(-1), navBtn(1)));
   p.tabs.forEach((t, i) => {
     const on = i === p.active && S.view === "editor";
     const close = el("span", { class: "tab-close", role: "button", "aria-label": `Close ${t.doc.name}`,
@@ -1748,6 +1777,8 @@ function appActions(): Command[] {
     { id: "split-down", label: "Split down", run: () => splitView("column") },
     { id: "unsplit", label: "One document", run: unsplit },
     { id: "focus-other", label: "Focus the other side", run: focusOtherPane },
+    { id: "back", label: "Back", run: () => tabHistory(-1) },
+    { id: "forward", label: "Forward", run: () => tabHistory(1) },
   ];
 }
 /** Everything a hotkey can be set for: the palette's commands, then these. */
@@ -1757,6 +1788,9 @@ const DEFAULT_KEYS: Record<string, string> = {
   find: "Mod+F", outline: "Mod+O",
   // As in Finder and Notes on a Mac.
   sidebar: isMac ? "Mod+Ctrl+S" : "Mod+\\",
+  // As in Obsidian: ⌘⌥← / ⌘⌥→, and Ctrl+Alt+Left / Right on Windows.
+  back: "Mod+Alt+Left",
+  forward: "Mod+Alt+Right",
 };
 
 /** Each command's combination: the default, unless Settings changed it. */
@@ -1962,6 +1996,13 @@ function picker<T>(o: {
     el("label", { class: "palette-input" }, icon("search", 16), input), list, o.footer ?? ""), { top: true });
   draw();
   input.focus();
+  // Windows' webview can hand focus back to the button that opened this
+  // once its click finishes; take it again then, so typing searches.
+  const refocus = () => {
+    if (input.isConnected && !document.activeElement?.closest(".palette")) input.focus();
+  };
+  requestAnimationFrame(refocus);
+  setTimeout(refocus, 120);
 }
 
 function openPalette() {
@@ -2932,6 +2973,12 @@ export async function start() {
         && document.getElementById("overlay")!.hidden) cur.editor.focus();
   });
   window.addEventListener("keydown", onKey);
+  // A mouse's own back and forward buttons go back and forward in the tab.
+  window.addEventListener("mouseup", (e) => {
+    if (e.button !== 3 && e.button !== 4) return;
+    e.preventDefault();
+    if (document.getElementById("overlay")!.hidden) tabHistory(e.button === 3 ? -1 : 1);
+  });
   await refreshList();
   // The first window reopens its tabs; a new window opens the note it was
   // opened for, if any.

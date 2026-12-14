@@ -635,3 +635,10 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 .more-below { --fade-bottom: 28px; }
 .list.more-above, .trash-list.more-above { --fade-top: 18px; }
 .list.more-below, .trash-list.more-below { --fade-bottom: 18px; }
+
+/* Back and forward, at the start of each tab strip; they stay put as the
+   tabs scroll. */
+.tab-nav { position: sticky; left: 0; z-index: 1; flex: none; display: flex; gap: 0; margin-right: 4px; background: var(--side); }
+.tab-nav-btn { width: 24px; height: 24px; }
+.tab-nav-btn.back svg { transform: scaleX(-1); }
+.tab-nav-btn:disabled { opacity: 0.35; cursor: default; background: transparent; }
