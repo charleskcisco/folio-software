@@ -1075,6 +1075,7 @@ class AppState:
         # Set by ^O / ^T: Esc on the list goes back to the note.
         self.list_return = False
         self.list_titles = False   # list notes by frontmatter title
+        self.citations = False     # Insert citation / ^R (Options)
         self.note_titles = NoteTitles()
         self.bib_details = None    # ((path, mtime_ns), task) for the picker
         self.color_scheme = "dark"
@@ -2812,6 +2813,16 @@ def create_app(storage):
     cfg = _load_config()
     state.pinned_paths = set(cfg.get("pinned", []))
     state.group_folders = cfg.get("sidebar_folders") is not False
+    # Citations: off until turned on, as on the desktop (the same setting).
+    # A deck from before the setting existed keeps them if it already has
+    # a .bib to cite from, decided once and saved; the desktop's classic
+    # window, which shares the desktop's config, never guesses.
+    if "citations" in cfg:
+        state.citations = cfg["citations"] is True
+    elif not _is_desktop():
+        state.citations = _find_bib_file(storage.vault_dir) is not None
+        cfg["citations"] = state.citations
+        _save_config(cfg)
     state.list_titles = cfg.get("sidebar_label") == "title"
     scheme = cfg.get("color_scheme", "dark")
     if scheme == "white":           # the desktop's white scheme; nearest here
@@ -3747,11 +3758,15 @@ def create_app(storage):
         ("^s", "Shut down"), ("F12", "Screenshot"),
     ]))
 
+    def _kb_shown(rows):
+        return [r for r in rows if state.citations or r[1] != "Cite"]
+
     def get_keybindings_text():
         cols = shutil.get_terminal_size().columns
         if cols >= 100:
-            mid = (len(_KB_ALL) + 1) // 2
-            left, right = _KB_ALL[:mid], _KB_ALL[mid:]
+            kb_all = _kb_shown(_KB_ALL)
+            mid = (len(kb_all) + 1) // 2
+            left, right = kb_all[:mid], kb_all[mid:]
             result = []
             for i in range(max(len(left), len(right))):
                 if i < len(left):
@@ -3770,7 +3785,7 @@ def create_app(storage):
             for i, section in enumerate(_KB_SECTIONS):
                 if i > 0:
                     result.append(("", "\n"))
-                for key, desc in section:
+                for key, desc in _kb_shown(section):
                     result.append(("class:accent bold", f" {key:>4}"))
                     result.append(("", f"  {desc}\n"))
         result.append(("", "\n"))
@@ -4706,9 +4721,11 @@ def create_app(storage):
              f"Group by folder: {'on' if state.group_folders else 'off'}"),
             ("titles",
              f"List notes by: {'title' if state.list_titles else 'file name'}"),
+            ("citations", f"Citations: {'on' if state.citations else 'off'}"),
+        ] + ([
             ("bib", "Bibliography: " + (Path(_load_config().get("bib_file") or "").name
                                         or "found in the directory")),
-        ]
+        ] if state.citations else [])
         # The preview pane does nothing on a narrow display (list-only
         # layout), so only offer it where it has an effect.
         if not _is_narrow():
@@ -4765,6 +4782,11 @@ def create_app(storage):
                     _save_config(cfg)
                     _render_entries(entry_search.text)
                     update_preview()
+                elif choice == "citations":
+                    state.citations = not state.citations
+                    cfg = _load_config()
+                    cfg["citations"] = state.citations
+                    _save_config(cfg)
                 elif choice == "bib":
                     cur = _load_config().get("bib_file") or ""
                     d = InputDialog(
@@ -5363,6 +5385,10 @@ def create_app(storage):
 
     @kb.add("c-r", filter=editor_focused)
     def _(event):
+        if not state.citations:
+            show_notification(state, "Citations are off: turn them on in"
+                              " Options ((o) on the list).", duration=4.0)
+            return
         asyncio.ensure_future(_insert_citation())
 
     @kb.add("c-p", filter=no_float)
@@ -5441,7 +5467,7 @@ def create_app(storage):
                     ("Export as PDF", "", cmd_export_pdf),
                     ("Export as Word document", "", cmd_export_docx),
                     ("Find and replace", _key("^F"), cmd_find),
-                    ("Insert citation", _key("^R"), cmd_cite),
+                ] + ([("Insert citation", _key("^R"), cmd_cite)] if state.citations else []) + [
                     ("Insert footnote", _key("^K"), do_footnote),
                     ("Insert frontmatter", "", do_insert_frontmatter),
                     ("Insert table", "", do_insert_table),
