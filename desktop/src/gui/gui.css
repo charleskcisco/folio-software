@@ -124,10 +124,11 @@ body.no-sidebar .brand { justify-content: center; padding: 0; }
 .foot-btn svg, .foot-btn .label { flex: none; }
 body.no-sidebar .foot { border-top-color: transparent; }
 body.no-sidebar .foot-btn .update-dot { position: absolute; left: 22px; top: 6px; margin: 0; }
-/* The rail's own show button is for a Mac, whose window buttons fill
-   the rail's first row; elsewhere the first row's button stays. */
-.rail-toggle { display: none; }
-body.mac.no-sidebar:not(.fullscreen) .rail-toggle { display: inline-flex; align-self: center; flex: none; }
+/* On a Mac the window buttons fill the strip's first row, so the button
+   to bring the sidebar back sits in the toolbar beside them; elsewhere
+   the strip's first row keeps it. */
+.show-sidebar { display: none; }
+body.mac.no-sidebar:not(.fullscreen) .show-sidebar { display: inline-flex; flex: none; }
 body.mac.no-sidebar:not(.fullscreen) .brand-btns { display: none; }
 body.animate .sidebar { transition: flex-basis 0.2s ease, padding 0.2s ease; }
 body.animate .sidebar > .search, body.animate .sidebar > .list {
@@ -247,7 +248,7 @@ body.dragging-tab, body.dragging-tab * { cursor: grabbing !important; user-selec
 /* Commands: the palette's symbol, as the deck's terminal prompt. */
 .toolbar-cmd { flex: none; }
 .toolbar-cmd:hover, .arrange-btn:hover,
-.brand-toggle:hover, .rail-toggle:hover { background: var(--sel); color: var(--fg); }
+.brand-toggle:hover, .show-sidebar:hover { background: var(--sel); color: var(--fg); }
 kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--muted); }
 .link { border: 0; background: transparent; color: var(--accent); padding: 0; font-weight: 500; }
 .banner, .findbar {

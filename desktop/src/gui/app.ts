@@ -211,7 +211,7 @@ function shortDate(epochSecs: number): string {
 
 let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: HTMLElement,
   $panes: HTMLElement, $divider: HTMLElement, $tabSlot: HTMLElement,
-  $toolbar: HTMLElement, $toolbarEnd: HTMLElement, $settingsBtn: HTMLElement,
+  $toolbar: HTMLElement, $toolbarEnd: HTMLElement, $showSidebar: HTMLElement, $settingsBtn: HTMLElement,
   $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement,
   $findBar: HTMLElement;
 
@@ -238,7 +238,6 @@ function buildLayout() {
     el("div", { class: "brand", "data-tauri-drag-region": "" },
       el("span", { class: "wordmark", text: "Folio", "data-tauri-drag-region": "" }),
       el("span", { class: "brand-btns" }, sidebarButton("brand-toggle"))),
-    sidebarButton("rail-toggle"),
     el("label", { class: "search" }, icon("search", 15), $search),
     $list,
     el("div", { class: "foot" },
@@ -251,12 +250,15 @@ function buildLayout() {
   );
   $crumb = el("div", { class: "crumb", "data-tauri-drag-region": "" });
   $tabSlot = el("div", { class: "tab-slot" });
+  // On a Mac the window buttons fill the strip's first row, so there the
+  // button to bring the sidebar back sits beside them, as in Finder.
+  $showSidebar = sidebarButton("show-sidebar");
   $toolbarEnd = el("div", { class: "toolbar-end" }, arrangeButton(),
     el("button", { class: "icon-btn plain toolbar-cmd", "aria-label": "Commands",
       title: `Commands (${MOD}P)`, onClick: openPalette }, icon("terminal")),
     ...(WIN_FRAME ? [windowControls()] : []));
   $toolbar = el("header", { class: "toolbar", "data-tauri-drag-region": "" },
-    $tabSlot, $crumb, $toolbarEnd);
+    $showSidebar, $tabSlot, $crumb, $toolbarEnd);
   const toolbar = $toolbar;
   $banner = el("div", { class: "banner", hidden: true });
   $findBar = el("div", { class: "findbar", hidden: true });
@@ -278,7 +280,7 @@ function buildLayout() {
 }
 
 /** The sidebar's show/hide button: in its first row, or, collapsed on a
- *  Mac, just under the window buttons. Its tooltip names the key, read on
+ *  Mac, in the toolbar just right of the window buttons. Its tooltip names the key, read on
  *  hover so a key changed in Settings shows. */
 function sidebarButton(extra: string): HTMLElement {
   const label = () => document.body.classList.contains("no-sidebar") ? "Show the sidebar" : "Hide the sidebar";
@@ -345,8 +347,10 @@ function placeChrome() {
   const inPanes = panes.length > 1 && S.view === "editor";
   $toolbar.hidden = inPanes;
   if (inPanes) {
+    panes[0].head.prepend($showSidebar);
     (splitDir === "row" ? panes[1] : panes[0]).head.append($toolbarEnd);
   } else {
+    $toolbar.prepend($showSidebar);
     $toolbar.append($toolbarEnd);
   }
 }
