@@ -1559,44 +1559,6 @@ class ConfirmDialog:
         return self.dialog
 
 
-class ExportFormatDialog:
-    """Pick export format: PDF or DOCX."""
-
-    def __init__(self):
-        self.future = asyncio.Future()
-        self.list = SelectableList(on_select=self._select)
-        self.list.set_items([
-            ("pdf", "PDF (.pdf)"),
-            ("docx", "Word (.docx)"),
-        ])
-        @self.list._kb.add("c")
-        def _cancel(event):
-            self.cancel()
-
-        @self.list._kb.add("escape", eager=True)
-        def _escape(event):
-            self.cancel()
-
-        self.dialog = Dialog(
-            title="Export as",
-            body=HSplit([self.list], padding=0),
-            buttons=[Button(text="Cancel", handler=self.cancel)],
-            modal=True,
-            width=D(preferred=40, max=50),
-        )
-
-    def _select(self, fmt):
-        if not self.future.done():
-            self.future.set_result(fmt)
-
-    def cancel(self):
-        if not self.future.done():
-            self.future.set_result(None)
-
-    def __pt_container__(self):
-        return self.dialog
-
-
 class VersionHistoryDialog:
     """Earlier versions of the open note, newest first, under "Now".
 
@@ -2280,8 +2242,11 @@ class CommandPaletteDialog:
                     ranked.append((rank, i, cmd))
             ranked.sort(key=lambda x: (x[0], x[1]))
             self.filtered = [c for _, _, c in ranked]
+        # Each command's key, if it has one, at the right, as on the
+        # desktop.
         self.results.set_items([
-            (str(i), cmd[0]) for i, cmd in enumerate(self.filtered)
+            (str(i), cmd[0], (cmd[1] + " ") if cmd[1] else "")
+            for i, cmd in enumerate(self.filtered)
         ])
         self.results.selected_index = 0
 
@@ -5292,6 +5257,9 @@ def create_app(storage):
 
     @kb.add("c-l", filter=is_editor & no_float)
     def _(event):
+        open_outline()
+
+    def open_outline():
         buf = editor_area.buffer
         headings = _extract_headings(buf.text)
         if not headings:
@@ -5402,11 +5370,11 @@ def create_app(storage):
         async def _do_full():
             if state.screen == "editor":
 
-                async def cmd_export():
-                    dlg = ExportFormatDialog()
-                    fmt = await show_dialog_as_float(state, dlg)
-                    if fmt:
-                        await run_export(fmt)
+                async def cmd_export_pdf():
+                    await run_export("pdf")
+
+                async def cmd_export_docx():
+                    await run_export("docx")
 
                 async def cmd_cite():
                     await _insert_citation()
@@ -5460,30 +5428,34 @@ def create_app(storage):
                 async def cmd_markdown_help():
                     await show_dialog_as_float(state, MarkdownHelpDialog())
 
-                cmds = [
-                    ("Export", "Export document", cmd_export),
-                    ("Find", "^F", cmd_find),
-                    ("Insert blank footnote", "^K", do_footnote),
-                    ("Insert frontmatter", "YAML frontmatter", do_insert_frontmatter),
-                    ("Insert citation", "^R", cmd_cite),
-                    ("Insert table", "Columns and rows", do_insert_table),
-                    ("Keybindings", "^G", toggle_keybindings),
-                    ("Markdown reference", "Syntax help", cmd_markdown_help),
-                    ("Return to Folio", "Esc", return_to_journal),
-                    ("Save", "^S", lambda: do_save()),
-                    ("Spell check", "Check spelling", cmd_spell_check),
-                    ("Version history", "Earlier versions", cmd_version_history),
-                ]
                 def cmd_word_count():
                     state.show_word_count = (state.show_word_count + 1) % 3
                     get_app().invalidate()
 
-                cmds += [("Toggle count", "Words / ¶ / off", cmd_word_count),
-                         ("Close tab", "^W", close_tab)]
+                # The desktop's palette, in its order and with its names;
+                # the hint is the command's key, if it has one. Then what
+                # the desktop does with a click or its own form instead:
+                # front matter (Document details), the count (the status
+                # bar), and the tabs.
+                cmds = [
+                    ("Export as PDF", "", cmd_export_pdf),
+                    ("Export as Word document", "", cmd_export_docx),
+                    ("Find and replace", _key("^F"), cmd_find),
+                    ("Insert citation", _key("^R"), cmd_cite),
+                    ("Insert footnote", _key("^K"), do_footnote),
+                    ("Insert frontmatter", "", do_insert_frontmatter),
+                    ("Insert table", "", do_insert_table),
+                    ("Spell check", "", cmd_spell_check),
+                    ("Version history", "", cmd_version_history),
+                    ("Outline", _key("^L"), open_outline),
+                    ("Keybindings", _key("^G"), toggle_keybindings),
+                    ("Markdown reference", "", cmd_markdown_help),
+                    ("Toggle count", "", cmd_word_count),
+                ]
                 if len(state.tabs) > 1:
-                    cmds += [("Switch tab", "^PgUp/^PgDn" if _is_desktop()
+                    cmds += [("Switch tab", "^PgUp" if _is_desktop()
                               else "^Tab", switch_tab)]
-                cmds.sort(key=lambda c: c[0])
+                cmds += [("Close tab", _key("^W"), close_tab)]
             else:
                 cmds = [
                     ("Exports", "Toggle exports", toggle_exports),
