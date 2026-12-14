@@ -3645,32 +3645,36 @@ def create_app(storage):
         return rec["label"]
 
     def get_status_text():
+        """Left: a notice, else the count (words, paragraphs or none)."""
         if state.notification:
             return [("class:status", f" {state.notification}")]
         if not state.current_entry:
             return [("class:status", "")]
-        if len(state.tabs) > 1:
-            # Both open notes, in tab order; the one in front bright.
-            out = [("class:status", " ")]
-            for i, rec in enumerate(state.tabs):
-                if i:
-                    out.append(("class:status", "  │  "))
-                out.append(("class:status.front" if i == state.tab_index
-                            else "class:status", _tab_label(rec)))
-        else:
-            out = [("class:status", f" {state.current_entry.name}")]
         if state.show_word_count == 0:
-            out.append(("class:status", f"  {_counted(0)} words"))
-        elif state.show_word_count == 1:
-            out.append(("class:status", f"  {_counted(1)} \u00b6"))
-        return out
+            return [("class:status", f" {_counted(0)} words")]
+        if state.show_word_count == 1:
+            return [("class:status", f" {_counted(1)} \u00b6")]
+        return [("class:status", "")]
 
-    def get_guide_hint():
-        return [("class:hint", f" ({_key('^g')}) guide ")]
+    def get_status_tabs():
+        """Right: the open note, or both tabs in order, the one in front
+        bright."""
+        if not state.current_entry:
+            return [("class:status", "")]
+        if len(state.tabs) < 2:
+            return [("class:status", f" {state.current_entry.name} ")]
+        out = [("class:status", " ")]
+        for i, rec in enumerate(state.tabs):
+            if i:
+                out.append(("class:status", "  │  "))
+            out.append(("class:status.front" if i == state.tab_index
+                        else "class:status", _tab_label(rec)))
+        out.append(("class:status", " "))
+        return out
 
     status_bar = VSplit([
         Window(FormattedTextControl(get_status_text), height=1, style="class:status"),
-        Window(FormattedTextControl(get_guide_hint), height=1,
+        Window(FormattedTextControl(get_status_tabs), height=1,
                align=WindowAlign.RIGHT, style="class:status", dont_extend_width=True),
     ])
 
@@ -5373,7 +5377,7 @@ def create_app(storage):
                     state.show_word_count = (state.show_word_count + 1) % 3
                     get_app().invalidate()
 
-                cmds += [("Word count", "Words / ¶ / off", cmd_word_count),
+                cmds += [("Toggle count", "Words / ¶ / off", cmd_word_count),
                          ("Close tab", "^W", close_tab)]
                 if len(state.tabs) > 1:
                     cmds += [("Switch tab", "^PgUp/^PgDn" if _is_desktop()

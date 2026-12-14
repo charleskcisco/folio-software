@@ -65,7 +65,7 @@ Markdown is a plain text language that handles **bold**, *italics*, ***or a comb
 ### Go to top (ctrl+up) or bottom (ctrl+down)—think about it and you'll realize that this is more interesting than you first thought.
 By design, Folio places your cursor on the first line after any frontmatter. These bindings can move it either to the very top of the document or (probably more usefully) to its last line, so you can pick up where you left off.
 
-### Toggle word and paragraph count (Word count, in the command palette)—downright fascinating is what it is.
+### Toggle word and paragraph count (Toggle count, in the command palette)—downright fascinating is what it is.
 Word counts are a necessary evil (maybe), but they do prompt some really poor behavior from bad writers who need to hit them. Sometimes, though, it's helpful to measure the number of rounded, complete, coherent sets of thought you've produced. The paragraph count is your tool for that latter, more noble goal. You can also toggle this off, if you're the sort of writer who defies measurement of your process.
 
 ### Find and/or replace (ctrl+f)—this placement was less about how interesting it is in principle and more about how hard it was to theorize and implement.
