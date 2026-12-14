@@ -83,7 +83,7 @@ from folio_core import (  # noqa: F401  -- re-exported for the app and its tests
     _typst_supports, _typst_wrapper, VaultStorage, _WIN_LONG, _win_long,
     _win_long_str, _win_plain, _win_plain_str, _WIN_PREFIX, _word_count,
     _wrap_bibliography, citation_history, citation_text, fold_accents,
-    load_bib_details, NoteTitles, record_citation_use,
+    NoteTitles, record_citation_use,
 )
 
 
@@ -1077,7 +1077,6 @@ class AppState:
         self.list_titles = False   # list notes by frontmatter title
         self.citations = False     # Insert citation / ^R (Options)
         self.note_titles = NoteTitles()
-        self.bib_details = None    # ((path, mtime_ns), task) for the picker
         self.color_scheme = "dark"
         self.style = None  # active PtStyle, swapped live via DynamicStyle
         self.editor_width = 0      # 0 = full width
@@ -2058,25 +2057,18 @@ class PrinterPickerDialog:
 
 
 class CitePickerDialog:
-    """Search the .bib and pick a citation.
+    """Search the .bib's citekeys and pick one to insert as @key.
 
-    Opens at once with the citekeys, which are quick to read; titles,
-    authors and years fill in when details_task -- the full parse, slow on
-    a Pi Zero the first time and saved afterwards -- finishes. The result
-    is (kind, citekey): kind "key" inserts @key, "note" and "short" a full
-    or short Chicago footnote, "bib" a bibliography entry.
+    Citekeys only: reading every entry's title, author and year made
+    the picker too slow to use on a Pi Zero. Recently used keys come
+    first, then the file's order.
     """
 
-    HINT = " \u21b5 @key   ^F footnote   ^T short note   ^B bibliography"
-
-    def __init__(self, bib_entries, details_task=None, recent=()):
+    def __init__(self, bib_entries, recent=()):
         self.future = asyncio.Future()
         rank = {k: i for i, k in enumerate(recent)}
         keys = [e.citekey for e in bib_entries]
-        # Recently used first, then the file's order.
         self.keys = sorted(keys, key=lambda k: rank.get(k, len(rank)))
-        self.details = {}
-        self.loading = details_task is not None and not details_task.done()
         self.filtered = list(self.keys)
         self.search_buf = Buffer(multiline=False)
         self.search_buf.on_text_changed += self._on_search_changed
@@ -2092,17 +2084,15 @@ class CitePickerDialog:
 
         @search_kb.add("enter")
         def _enter(event):
-            self._choose("key")
+            if self.filtered:
+                self._choose(self.filtered[min(self.results.selected_index,
+                                               len(self.filtered) - 1)])
 
-        self.results = SelectableList(on_select=lambda key: self._choose("key", key))
+        self.results = SelectableList(on_select=self._choose)
 
         @self.results._kb.add("escape", eager=True)
         def _escape_list(event):
             self.cancel()
-
-        for kb_ in (search_kb, self.results._kb):
-            for key, kind in (("c-f", "note"), ("c-t", "short"), ("c-b", "bib")):
-                kb_.add(key, eager=True)(lambda event, kind=kind: self._choose(kind))
 
         self.search_control = BufferControl(
             buffer=self.search_buf, key_bindings=search_kb,
@@ -2110,70 +2100,26 @@ class CitePickerDialog:
         self.search_window = Window(
             content=self.search_control, height=1, style="class:input",
         )
-        hint = Window(FormattedTextControl(lambda: [(
-            "class:form-label",
-            " Reading titles\u2026" if self.loading else self.HINT)]), height=1)
-
         self._update_results("")
         self.dialog = Dialog(
             title="Insert Citation",
-            body=HSplit([self.search_window, self.results, hint], padding=0),
+            body=HSplit([self.search_window, self.results], padding=0),
             buttons=[Button(text="Cancel", handler=self.cancel)],
             modal=True,
-            width=D(preferred=110, max=140),
+            width=D(preferred=80, max=100),
         )
-        if details_task is not None:
-            if details_task.done():
-                self._details_ready(details_task)
-            else:
-                details_task.add_done_callback(self._details_ready)
-
-    def _details_ready(self, task):
-        self.loading = False
-        if not task.cancelled() and task.exception() is None:
-            self.details = {d["key"]: d for d in task.result()}
-            # What each entry is searched by: key, title, authors, year.
-            self._haystack = {k: fold_accents(
-                f"{k} {d['title']} {d['authors']} {d['year']}")
-                for k, d in self.details.items()}
-        self._update_results(self.search_buf.text, keep=True)
-        try:
-            get_app().invalidate()
-        except Exception:
-            pass
 
     def _on_search_changed(self, buf):
         self._update_results(buf.text)
 
-    def _row(self, key):
-        d = self.details.get(key)
-        if not d:
-            return (key, f"@{key}")
-        who = d["authors"].split(",")[0].split(" and ")[0].strip()
-        right = " ".join(x for x in (who, d["year"]) if x)
-        return (key, f"@{key}  {d['title']}", right)
+    def _update_results(self, query):
+        self.filtered = _ranked(self.keys, query, lambda k: k)
+        self.results.set_items([(k, f"@{k}") for k in self.filtered])
+        self.results.selected_index = 0
 
-    def _update_results(self, query, keep=False):
-        if self.details:
-            hay = self._haystack
-            self.filtered = _ranked(self.keys, fold_accents(query),
-                                    lambda k: hay.get(k, k))
-        else:
-            self.filtered = _ranked(self.keys, query, lambda k: k)
-        sel = self.results.selected_index if keep else 0
-        self.results.set_items([self._row(k) for k in self.filtered])
-        self.results.selected_index = min(sel, max(0, len(self.filtered) - 1))
-
-    def _choose(self, kind, key=None):
-        if key is None:
-            if not self.filtered:
-                return
-            key = self.filtered[min(self.results.selected_index,
-                                    len(self.filtered) - 1)]
-        if kind != "key" and key not in self.details:
-            return              # still reading; the hint says so
+    def _choose(self, key):
         if not self.future.done():
-            self.future.set_result((kind, key))
+            self.future.set_result(key)
 
     def cancel(self):
         if not self.future.done():
@@ -4807,7 +4753,7 @@ def create_app(storage):
                         cfg.pop("bib_file", None)
                     _save_config(cfg)
                     # Read again on the next citation.
-                    state.bib_path, state.bib_entries, state.bib_details = None, [], None
+                    state.bib_path, state.bib_entries = None, []
                 elif choice == "preview":
                     state.show_preview = not state.show_preview
                     cfg = _load_config()
@@ -5338,25 +5284,6 @@ def create_app(storage):
         state.find_panel._rebuild_matches()
         state.find_panel._move(-1)
 
-    def _bib_details_task():
-        """The full parse of the .bib for the picker's titles: started on
-        first use, in a thread, and reused until the file changes."""
-        p = state.bib_path
-        try:
-            stamp = (str(p), p.stat().st_mtime_ns) if p else None
-        except OSError:
-            stamp = None
-        if stamp is None:
-            return None
-        if state.bib_details and state.bib_details[0] == stamp:
-            t = state.bib_details[1]
-            if not t.done() or (not t.cancelled() and t.exception() is None):
-                return t
-        t = asyncio.ensure_future(asyncio.get_running_loop().run_in_executor(
-            None, load_bib_details, p))
-        state.bib_details = (stamp, t)
-        return t
-
     async def _insert_citation():
         _refresh_bib_cache()
         if not state.bib_entries:
@@ -5369,15 +5296,11 @@ def create_app(storage):
             else:
                 show_notification(state, "No .bib file found.")
             return
-        dlg = CitePickerDialog(state.bib_entries, _bib_details_task(),
-                               citation_history())
-        res = await show_dialog_as_float(state, dlg)
-        if not res:
+        key = await show_dialog_as_float(
+            state, CitePickerDialog(state.bib_entries, citation_history()))
+        if not key:
             return
-        kind, key = res
-        buf = editor_area.buffer
-        buf.insert_text(citation_text(kind, key, dlg.details.get(key),
-                                      buf.text, buf.cursor_position))
+        editor_area.buffer.insert_text(f"@{key}")
         try:
             record_citation_use(key)
         except OSError:

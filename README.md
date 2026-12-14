@@ -182,7 +182,7 @@ This functionality mirrors two Obsidian plugins that I designed for my own perso
 | Ctrl+N   | New note                             |
 | Ctrl+O   | Open another note (back to the list) |
 | Ctrl+P   | Command palette                      |
-| Ctrl+R   | Insert citation (@citekey, or ctrl+f / ctrl+t / ctrl+b for a footnote, short note or bibliography entry) |
+| Ctrl+R   | Insert citation (@citekey; turn citations on in Options first) |
 | Ctrl+S   | Save                                 |
 | Ctrl+T   | Open a note in a new tab (two at most) |
 | Ctrl+W   | Close tab                            |
