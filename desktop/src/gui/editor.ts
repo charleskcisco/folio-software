@@ -257,6 +257,117 @@ const commentPlugin = ViewPlugin.fromClass(class {
   }
 }, { decorations: (v) => v.decorations });
 
+// ── Footnotes as numbers ─────────────────────────────────────────────────
+// With formatting marks hidden, a footnote away from the cursor shows as
+// its number, raised, as it will print: ^[an inline note] and a [^label]
+// alike, numbered in order as pandoc numbers them. Hovering shows the
+// note; clicking (or the cursor arriving) opens it for editing.
+
+type Note = { from: number; to: number; inline: boolean; label?: string; text: string };
+
+/** Every footnote reference in the note, in order, with its text: an
+ *  inline note's own, a [^label]'s from its definition. */
+function findNotes(doc: string): Note[] {
+  const defs = new Map<string, string>();
+  for (const m of doc.matchAll(/^\[\^([^\]\s]+)\]:[ \t]*(.*)$/gm)) defs.set(m[1], m[2]);
+  const notes: Note[] = [];
+  for (let i = 0; i < doc.length - 1; i++) {
+    if (doc[i] === "\\") { i++; continue; }
+    if (doc[i] === "^" && doc[i + 1] === "[") {
+      let depth = 0, j = i + 1;
+      for (; j < doc.length; j++) {
+        if (doc[j] === "\\") { j++; continue; }
+        if (doc[j] === "[") depth++;
+        else if (doc[j] === "]" && --depth === 0) break;
+      }
+      if (j >= doc.length) continue;
+      notes.push({ from: i, to: j + 1, inline: true, text: doc.slice(i + 2, j) });
+      i = j;
+    } else if (doc[i] === "[" && doc[i + 1] === "^") {
+      const m = /^\[\^([^\]\s]+)\]/.exec(doc.slice(i, i + 200));
+      if (!m) continue;
+      const atLineStart = i === 0 || doc[i - 1] === "\n";
+      if (!(atLineStart && doc[i + m[0].length] === ":")) {
+        notes.push({ from: i, to: i + m[0].length, inline: false, label: m[1], text: defs.get(m[1]) ?? "" });
+      }
+      i += m[0].length - 1;
+    }
+  }
+  return notes;
+}
+
+/** A note's text for its preview: escaped, with **bold** and *italic*
+ *  (or _italic_) drawn rather than shown as marks. */
+function noteHTML(text: string): string {
+  const esc = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return esc
+    .replace(/\*\*(?=\S)(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*\w])\*(?=\S)(.+?)\*(?!\w)/g, "$1<em>$2</em>")
+    .replace(/(^|[^\w])_(?=\S)(.+?)_(?!\w)/g, "$1<em>$2</em>");
+}
+
+class NoteNumber extends WidgetType {
+  constructor(readonly n: number, readonly text: string, readonly inside: number) { super(); }
+  eq(o: NoteNumber) { return o.n === this.n && o.text === this.text && o.inside === this.inside; }
+  toDOM(view: EditorView) {
+    const sup = document.createElement("sup");
+    sup.className = "cm-fn-num";
+    sup.textContent = String(this.n);
+    sup.setAttribute("aria-label", `Footnote ${this.n}`);
+    const pop = document.createElement("span");
+    pop.className = "cm-fn-pop";
+    if (this.text.trim()) pop.innerHTML = noteHTML(this.text.trim());
+    else pop.textContent = "Empty footnote";
+    sup.append(pop);
+    sup.addEventListener("mousedown", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      let at: number;
+      try { at = view.posAtDOM(sup); } catch { return; }
+      view.dispatch({ selection: { anchor: at + this.inside } });
+      view.focus();
+    });
+    return sup;
+  }
+  ignoreEvent() { return true; }
+}
+
+const noteNumbers = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  notes: Note[] = [];
+  doc: unknown = null;
+  constructor(view: EditorView) { this.decorations = this.build(view); }
+  update(u: ViewUpdate) {
+    if (u.docChanged || u.selectionSet || u.focusChanged ||
+        u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshSyntax)))) {
+      this.decorations = this.build(u.view);
+    }
+  }
+  build(view: EditorView): DecorationSet {
+    if (!hideSyntax) return Decoration.none;
+    const text = view.state.doc.toString();
+    if (this.doc !== view.state.doc) { this.notes = findNotes(text); this.doc = view.state.doc; }
+    const comments = commentRanges(text);
+    const numbers = new Map<string, number>();
+    let next = 0;
+    const b = new RangeSetBuilder<Decoration>();
+    for (const note of this.notes) {
+      let n: number;
+      if (note.inline) n = ++next;
+      else if (numbers.has(note.label!)) n = numbers.get(note.label!)!;
+      else { n = ++next; numbers.set(note.label!, n); }
+      if (touched(view, note.from, note.to)) continue;
+      if (text.slice(note.from, note.to).includes("\n")) continue;
+      if (comments.some(([a, z]) => note.from < z && note.to > a)) continue;
+      const line = view.state.doc.lineAt(note.from);
+      if (line.text.trimStart().startsWith("|")) continue;      // a table's
+      b.add(note.from, note.to, Decoration.replace({
+        widget: new NoteNumber(n, note.text, note.inline ? 2 : 1),
+      }));
+    }
+    return b.finish();
+  }
+}, { decorations: (v) => v.decorations });
+
 // Whether there is room right of the writing column for margin comments,
 // and how wide they may be: the space between the column and the pane's
 // edge, less a gap either side.
@@ -641,6 +752,7 @@ export function createEditor(parent: HTMLElement, opts: {
     footnotePlugin,
     syntaxPlugin,
     Prec.highest(commentPlugin),
+    Prec.highest(noteNumbers),
     marginRoom,
     listPlugin,
     folding,
