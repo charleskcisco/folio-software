@@ -233,7 +233,11 @@ class MarginComment extends WidgetType {
       const after = doc.sliceString(to, to + 1);
       if (before === " " && (after === " " || after === "\n" || after === "")) from -= 1;
       else if (after === " " && (before === "" || before === "\n")) to += 1;
-      view.dispatch({ changes: { from, to }, userEvent: "delete" });
+      // The cursor goes to where the comment was first, as its own step,
+      // so ⌘Z brings the comment back with the cursor beside it rather
+      // than jumping to wherever the cursor was before.
+      view.dispatch({ selection: { anchor: from }, scrollIntoView: false });
+      view.dispatch({ changes: { from, to }, selection: { anchor: from }, userEvent: "delete" });
     });
     note.append(words, del);
     if (!this.text) note.classList.add("empty");
