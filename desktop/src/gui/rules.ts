@@ -46,3 +46,48 @@ export function rank(query: string, name: string): number | null {
   const initials = (n.match(/[a-z]+|[0-9]+/g) || []).map((w) => w[0]).join("");
   return q.length > 1 && initials.startsWith(q) ? 3 : null;
 }
+
+const ORDERED = /^(\s*)(\d{1,9})([.)])(?=\s|$)/;
+const indentOf = (s: string) => /^\s*/.exec(s)![0].replace(/\t/g, "    ").length;
+
+/** Renumber the numbered lists that the given lines (0-based) are in, so
+ *  each item is one more than the one before it, counting on from the
+ *  list's first number -- as Obsidian does when an item is added, removed
+ *  or moved. Returns the edits: which line, and the number's span in it.
+ *  Only the list at each touched item's own depth is renumbered; a list
+ *  ends at a line that is less indented than its items and is not one of
+ *  them. */
+export function renumberEdits(lines: string[], touched: number[]):
+    { line: number; from: number; to: number; text: string }[] {
+  const edits = new Map<number, { line: number; from: number; to: number; text: string }>();
+  const done = new Set<string>();
+  for (const at of touched) {
+    const m = ORDERED.exec(lines[at] ?? "");
+    if (!m) continue;
+    const ind = indentOf(m[1]), sep = m[3];
+    const isItem = (s: string) => {
+      const x = ORDERED.exec(s);
+      return x !== null && indentOf(x[1]) === ind && x[3] === sep;
+    };
+    const inside = (s: string) => !s.trim() || indentOf(s) > ind;
+    let first = at;
+    for (let j = at - 1; j >= 0; j--) {
+      if (isItem(lines[j])) first = j;
+      else if (!inside(lines[j])) break;
+    }
+    const key = `${first}:${ind}`;
+    if (done.has(key)) continue;
+    done.add(key);
+    let n = Number(ORDERED.exec(lines[first])![2]);
+    for (let j = first; j < lines.length; j++) {
+      const s = lines[j];
+      if (isItem(s)) {
+        const x = ORDERED.exec(s)!;
+        if (Number(x[2]) !== n || x[2] !== String(n))
+          edits.set(j, { line: j, from: x[1].length, to: x[1].length + x[2].length, text: String(n) });
+        n++;
+      } else if (!inside(s)) break;
+    }
+  }
+  return [...edits.values()];
+}

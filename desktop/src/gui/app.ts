@@ -1860,11 +1860,9 @@ function appActions(): Command[] {
 /** Everything a hotkey can be set for: the palette's commands, then these. */
 function bindables(): Command[] { return [...commands(), ...appActions()]; }
 
-// As on the deck (^F, ^L, ^R, ^G), where a terminal allows it. The
-// footnote has no key by default (the deck's ^N is New Note here); set
-// one in Settings > Hotkeys.
+// As on the deck (^F, ^L, ^R, ^G, ^K), where a terminal allows it.
 const DEFAULT_KEYS: Record<string, string> = {
-  find: "Mod+F", outline: "Mod+L", citation: "Mod+R",
+  find: "Mod+F", outline: "Mod+L", citation: "Mod+R", footnote: "Mod+K",
   keys: "Mod+G",
   // As in Finder and Notes on a Mac.
   sidebar: isMac ? "Mod+Ctrl+S" : "Mod+\\",
@@ -2555,13 +2553,28 @@ async function applyZoom(z: number) {
     (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = String(actual);
   }
 }
-function stepZoom(dir: 1 | -1 | 0) {
-  if (dir === 0) { applyZoom(1); toast("Zoom 100%", 1200); return; }
+/** Settings' Zoom row, kept in step when ⌘+ / ⌘- change it. */
+let zoomShown: ((z: number) => void) | null = null;
+function stepZoom(dir: 1 | -1 | 0, quiet = false) {
   // The nearest level, then one step from it.
   const at = ZOOMS.reduce((b, z, i) => Math.abs(z - zoom) < Math.abs(ZOOMS[b] - zoom) ? i : b, 0);
-  const next = ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, at + dir))];
+  const next = dir === 0 ? 1 : ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, at + dir))];
   applyZoom(next);
-  toast(`Zoom ${Math.round(next * 100)}%`, 1200);
+  zoomShown?.(next);
+  if (!quiet) toast(`Zoom ${Math.round(next * 100)}%`, 1200);
+}
+function zoomControl(): HTMLElement {
+  const value = el("button", { class: "zoom-value", title: "Back to 100%",
+    onClick: () => stepZoom(0, true) });
+  const out = el("button", { text: "−", "aria-label": "Zoom out", onClick: () => stepZoom(-1, true) });
+  const inn = el("button", { text: "+", "aria-label": "Zoom in", onClick: () => stepZoom(1, true) });
+  zoomShown = (z) => {
+    value.textContent = `${Math.round(z * 100)}%`;
+    (out as HTMLButtonElement).disabled = z <= ZOOMS[0];
+    (inn as HTMLButtonElement).disabled = z >= ZOOMS[ZOOMS.length - 1];
+  };
+  zoomShown(zoom);
+  return el("div", { class: "seg zoom-seg", role: "group", "aria-label": "Zoom" }, out, value, inn);
 }
 
 function onKey(e: KeyboardEvent) {
@@ -2902,6 +2915,8 @@ async function openSettings() {
     el("h3", { text: "Interface" }),
     settingRow("Theme", segmented("Theme", SCHEMES, S.scheme, (v) => setScheme(v)),
       "Folio's color schemes."),
+    settingRow("Zoom", zoomControl(),
+      `Everything in the window, larger or smaller. ${formatCombo("Mod+=")} and ${formatCombo("Mod+-")} do the same; click the size for 100%.`),
     settingRow("Sidebar shows", segmented("Sidebar shows", [["name", "File name"], ["title", "Title"]],
       S.sidebarLabel, async (v) => {
         S.sidebarLabel = v;

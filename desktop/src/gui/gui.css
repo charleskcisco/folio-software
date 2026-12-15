@@ -665,3 +665,10 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 .key-row { display: flex; align-items: baseline; gap: 12px; padding: 3px 0; }
 .key-row kbd { min-width: 110px; text-align: center; font-size: 12px; padding: 1px 6px; }
 .md-ref { margin: 0; font: 13px/1.5 var(--mono, ui-monospace, monospace); white-space: pre-wrap; color: var(--fg); }
+/* Settings → Zoom: − 100% + */
+.zoom-seg { flex: 0 0 auto; }
+.zoom-seg button { flex: 0 0 auto; min-width: 34px; font-size: 15px; }
+.zoom-seg .zoom-value { min-width: 64px; font-size: 13px; font-variant-numeric: tabular-nums;
+  border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
+.zoom-seg button:disabled { opacity: 0.4; }
+.seg button:not([aria-pressed="true"]):not(:disabled):hover { filter: brightness(0.96); }

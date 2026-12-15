@@ -18,7 +18,7 @@ import {
 import { markdown } from "@codemirror/lang-markdown";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
-import { listContinuation } from "./rules";
+import { listContinuation, renumberEdits } from "./rules";
 import { tables, insertTable, formatInCell, type TableMenuItem } from "./table";
 
 const markdownStyle = HighlightStyle.define([
@@ -340,6 +340,31 @@ function continueList(view: EditorView): boolean {
   return true;
 }
 
+/** Numbered lists keep counting 1, 2, 3 when an item is added, deleted,
+ *  moved or pasted in -- part of the same edit, so one undo takes both. */
+const renumberLists = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || tr.annotation(fromOtherPane)
+      || !(tr.isUserEvent("input") || tr.isUserEvent("delete") || tr.isUserEvent("move"))) return tr;
+  const doc = tr.newDoc;
+  const touched = new Set<number>();
+  tr.changes.iterChangedRanges((_fa, _ta, fb, tb) => {
+    const a = doc.lineAt(fb).number, b = doc.lineAt(Math.min(tb, doc.length)).number;
+    for (let n = Math.max(1, a - 1); n <= Math.min(doc.lines, b + 1); n++) touched.add(n - 1);
+  });
+  // Only what's near the change is read: a long note isn't rescanned.
+  const lo = Math.min(...touched), hi = Math.max(...touched);
+  const from = Math.max(0, lo - 400), to = Math.min(doc.lines - 1, hi + 400);
+  const lines: string[] = [];
+  for (let n = from; n <= to; n++) lines.push(doc.line(n + 1).text);
+  const edits = renumberEdits(lines, [...touched].map((n) => n - from));
+  if (!edits.length) return tr;
+  const changes = edits.map((e) => {
+    const line = doc.line(e.line + from + 1);
+    return { from: line.from + e.from, to: line.from + e.to, insert: e.text };
+  });
+  return [tr, { changes, sequential: true }];
+});
+
 // ── The editor ───────────────────────────────────────────────────────────
 
 // A change copied from another pane showing the same note. It is not
@@ -400,6 +425,7 @@ export function createEditor(parent: HTMLElement, opts: {
     EditorView.lineWrapping,
     markdown(),
     tables(opts.onTableMenu),
+    renumberLists,
     syntaxHighlighting(markdownStyle),
     misspelledWords,
     spellingPlugin,
