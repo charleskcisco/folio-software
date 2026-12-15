@@ -182,8 +182,8 @@ function commentRanges(doc: string): [number, number][] {
 }
 
 class MarginComment extends WidgetType {
-  constructor(readonly text: string, readonly open: number) { super(); }
-  eq(o: MarginComment) { return o.text === this.text && o.open === this.open; }
+  constructor(readonly text: string, readonly open: number, readonly length: number) { super(); }
+  eq(o: MarginComment) { return o.text === this.text && o.open === this.open && o.length === this.length; }
   toDOM(view: EditorView) {
     const anchor = document.createElement("span");
     anchor.className = "cm-mc-anchor";
@@ -193,7 +193,25 @@ class MarginComment extends WidgetType {
     const words = document.createElement("span");
     words.className = "cm-mc-text";
     words.textContent = this.text || "Empty comment";
-    note.append(words);
+    // × on hover deletes the comment (⌘Z brings it back), and a space
+    // either side of it with it, so no double space is left behind.
+    const del = document.createElement("span");
+    del.className = "cm-mc-x";
+    del.textContent = "×";
+    del.title = "Delete comment";
+    del.addEventListener("mousedown", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      let from: number;
+      try { from = view.posAtDOM(anchor); } catch { return; }
+      let to = from + this.length;
+      const doc = view.state.doc;
+      const before = from > 0 ? doc.sliceString(from - 1, from) : "";
+      const after = doc.sliceString(to, to + 1);
+      if (before === " " && (after === " " || after === "\n" || after === "")) from -= 1;
+      else if (after === " " && (before === "" || before === "\n")) to += 1;
+      view.dispatch({ changes: { from, to }, userEvent: "delete" });
+    });
+    note.append(words, del);
     if (!this.text) note.classList.add("empty");
     anchor.append(note);
     anchor.addEventListener("mousedown", (e) => {
@@ -226,7 +244,7 @@ const commentPlugin = ViewPlugin.fromClass(class {
       const close = raw.match(/-+->$/)![0].length;
       if (hideSyntax && !raw.includes("\n") && !touched(view, from, to)) {
         const text = open + close <= raw.length ? raw.slice(open, raw.length - close).trim() : "";
-        b.add(from, to, Decoration.replace({ widget: new MarginComment(text, open) }));
+        b.add(from, to, Decoration.replace({ widget: new MarginComment(text, open, to - from) }));
         continue;
       }
       b.add(from, to, commentBox);
