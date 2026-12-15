@@ -614,6 +614,41 @@ class BulletWidget extends WidgetType {
   }
 }
 
+// A task: "- [ ] item" or "- [x] item". Its box is drawn in place of the
+// bullet (after the number, in a numbered list) and ticks on a click, as
+// in Obsidian; a done item is struck through.
+const TASK = /^\[([ xX])\][ \t]/;
+const TICK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+
+class TaskWidget extends WidgetType {
+  constructor(readonly done: boolean) { super(); }
+  eq(other: TaskWidget) { return other.done === this.done; }
+  toDOM(view: EditorView) {
+    const box = document.createElement("span");
+    box.className = "cm-task" + (this.done ? " done" : "");
+    box.setAttribute("role", "checkbox");
+    box.setAttribute("aria-checked", String(this.done));
+    box.innerHTML = this.done ? TICK : "";
+    box.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleTask(view, view.posAtDOM(box));
+    });
+    return box;
+  }
+  ignoreEvent() { return true; }
+}
+
+function toggleTask(view: EditorView, pos: number) {
+  const line = view.state.doc.lineAt(pos);
+  const m = LIST_LINE.exec(line.text);
+  const t = m && TASK.exec(line.text.slice(m[0].length));
+  if (!m || !t) return;
+  const at = line.from + m[0].length + 1;
+  view.dispatch({ changes: { from: at, to: at + 1, insert: t[1] === " " ? "x" : " " }, userEvent: "input.task" });
+}
+
 function listLevel(indent: string): number {
   const tabs = (indent.match(/\t/g) || []).length;
   const spaces = indent.length - tabs;
@@ -659,15 +694,23 @@ const listPlugin = ViewPlugin.fromClass(class {
         if (!m) continue;
         const [whole, indent, marker] = m;
         const end = line.from + whole.length;
+        const task = TASK.exec(line.text.slice(whole.length));
+        const taskEnd = task ? end + task[0].length : end;
+        const done = !!task && task[1] !== " ";
+        const bullet = /[-*+]/.test(marker);
         const indentEm = listLevel(indent) * LEVEL_W + MARKER_W;
         b.add(line.from, line.from, Decoration.line({
+          ...(done ? { class: "cm-task-done" } : {}),
           attributes: { style: `padding-left: ${indentEm}em; text-indent: -${MARKER_W}em` },
         }));
-        // Show the marker as typed while the cursor is inside it.
-        if (heads.some((h) => h >= line.from && h < end)) continue;
-        b.add(line.from, end, Decoration.replace({
-          widget: new BulletWidget(marker, /[-*+]/.test(marker)),
-        }));
+        // Show the marker (and box) as typed while the cursor is inside it.
+        if (heads.some((h) => h >= line.from && h < taskEnd)) continue;
+        if (task && bullet) {
+          b.add(line.from, taskEnd, Decoration.replace({ widget: new TaskWidget(done) }));
+          continue;
+        }
+        b.add(line.from, end, Decoration.replace({ widget: new BulletWidget(marker, bullet) }));
+        if (task) b.add(end, taskEnd, Decoration.replace({ widget: new TaskWidget(done) }));
       }
     }
     return b.finish();

@@ -796,3 +796,15 @@ body.gui .cm-editor, body.gui input, body.gui textarea, body.gui [contenteditabl
 body.gui pre, body.gui code, body.gui .path-text {
   -webkit-user-select: text; user-select: text;
 }
+
+/* Task boxes: "- [ ] item", drawn in the bullet's place and ticked with a
+   click. A done item is struck through and quiet. */
+.editor .cm-task {
+  display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+  width: 0.9em; height: 0.9em; margin-right: 0.6em; vertical-align: -0.1em; text-indent: 0;
+  border: 1.5px solid var(--muted); border-radius: 0.2em; color: var(--bg); cursor: pointer;
+}
+.editor .cm-task:hover { border-color: var(--accent); }
+.editor .cm-task.done { background: var(--accent); border-color: var(--accent); }
+.editor .cm-task svg { width: 85%; height: 85%; }
+.editor .cm-task-done { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 70%, transparent); }
