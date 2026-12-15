@@ -427,6 +427,88 @@ const noteNumbers = ViewPlugin.fromClass(class {
   }
 }, { decorations: (v) => v.decorations });
 
+// ── Images ───────────────────────────────────────────────────────────────
+// With formatting marks hidden, ![alt](picture.png) and ![[picture.png]]
+// show the picture itself; the cursor arriving (or a click) opens the
+// Markdown again. The app finds the file: `resolve` turns a note's image
+// reference into something an <img> can show, or null.
+
+export type ImageResolver = (view: EditorView, src: string) => Promise<string | null>;
+
+const IMAGE_MD = /!\[((?:[^\]\\]|\\.)*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g;
+const IMAGE_WIKI = /!\[\[([^\]|#]+\.(?:png|jpe?g|gif|svg|webp))(?:\|[^\]]*)?\]\]/gi;
+
+class ImageWidget extends WidgetType {
+  constructor(readonly src: string, readonly alt: string, readonly block: boolean,
+              readonly resolve: ImageResolver) { super(); }
+  eq(o: ImageWidget) { return o.src === this.src && o.alt === this.alt && o.block === this.block; }
+  get estimatedHeight() { return this.block ? 200 : -1; }
+  toDOM(view: EditorView) {
+    const box = document.createElement("span");
+    box.className = "cm-image" + (this.block ? " block" : "");
+    const img = document.createElement("img");
+    img.alt = this.alt;
+    img.title = this.alt || this.src;
+    img.addEventListener("load", () => view.requestMeasure());
+    const missing = () => {
+      box.classList.add("missing");
+      box.textContent = `Image not found: ${this.src.split("/").pop()}`;
+      view.requestMeasure();
+    };
+    img.addEventListener("error", missing);
+    this.resolve(view, this.src).then((url) => { if (url) img.src = url; else missing(); }, missing);
+    box.append(img);
+    box.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      let at: number;
+      try { at = view.posAtDOM(box); } catch { return; }
+      view.dispatch({ selection: { anchor: at + 2 } });
+      view.focus();
+    });
+    return box;
+  }
+  ignoreEvent() { return true; }
+}
+
+function imagePlugin(resolve: ImageResolver) {
+  return ViewPlugin.fromClass(class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) { this.decorations = this.build(view); }
+    update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
+    build(view: EditorView): DecorationSet {
+      if (!hideSyntax) return Decoration.none;
+      const found: { from: number; to: number; src: string; alt: string }[] = [];
+      for (const { from, to } of view.visibleRanges) {
+        const text = view.state.doc.sliceString(from, to);
+        for (const m of text.matchAll(IMAGE_MD)) {
+          found.push({ from: from + m.index!, to: from + m.index! + m[0].length, src: m[2], alt: m[1] });
+        }
+        for (const m of text.matchAll(IMAGE_WIKI)) {
+          found.push({ from: from + m.index!, to: from + m.index! + m[0].length, src: m[1].trim(), alt: "" });
+        }
+      }
+      found.sort((a, b) => a.from - b.from);
+      const tree = syntaxTree(view.state);
+      const b = new RangeSetBuilder<Decoration>();
+      let last = -1;
+      for (const f of found) {
+        if (f.from < last || touched(view, f.from, f.to)) continue;
+        // Not in code: an image written out as an example stays as typed.
+        let inCode = false;
+        tree.iterate({ from: f.from, to: f.from + 1, enter: (n) => {
+          if (/^(FencedCode|CodeBlock|InlineCode)$/.test(n.name)) inCode = true;
+        } });
+        if (inCode) continue;
+        const line = view.state.doc.lineAt(f.from);
+        const block = line.text.trim() === view.state.doc.sliceString(f.from, f.to);
+        b.add(f.from, f.to, Decoration.replace({ widget: new ImageWidget(f.src, f.alt, block, resolve) }));
+        last = f.to;
+      }
+      return b.finish();
+    }
+  }, { decorations: (v) => v.decorations });
+}
+
 // Whether there is room right of the writing column for margin comments,
 // and how wide they may be: the space between the column and the pane's
 // edge, less a gap either side.
@@ -792,6 +874,8 @@ export function createEditor(parent: HTMLElement, opts: {
   keys: { key: string; run: () => void }[];
   /** Show a table's right-click menu. */
   onTableMenu: (items: TableMenuItem[], e: MouseEvent) => void;
+  /** Find a note's image for the editor to draw. */
+  resolveImage: ImageResolver;
 }): Editor {
   const extensions = () => [
     history(),
@@ -811,6 +895,7 @@ export function createEditor(parent: HTMLElement, opts: {
     syntaxPlugin,
     Prec.highest(commentPlugin),
     Prec.highest(noteNumbers),
+    imagePlugin(opts.resolveImage),
     marginRoom,
     listPlugin,
     folding,

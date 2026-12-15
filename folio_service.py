@@ -471,6 +471,24 @@ class Service:
                                    pages_only=True)
         return {"pages": n}
 
+    async def preview(self, path, text):
+        """The note's pages as its PDF would print them, each as SVG;
+        null when it can't be laid out."""
+        e = self._entry(path)
+        svgs = await core.export_note(self.storage, e, text, "pdf", "typst", lambda *a, **k: None,
+                                      export_font=str(core._load_config().get("export_font") or ""),
+                                      preview=True)
+        return {"pages": svgs}
+
+    async def image_read(self, path, src):
+        """A note's image, for the editor to draw: a web address as it is,
+        a file in the vault as a data: URL, anything else null."""
+        if re.match(r"https?://|data:image/", src, re.IGNORECASE):
+            return {"url": src}
+        note_dir = self._entry(path).path.parent
+        url = await asyncio.to_thread(core.image_data_url, src, note_dir, self.storage.vault_dir)
+        return {"url": url}
+
     # ── settings and files ──
 
     async def config_get(self):

@@ -3332,3 +3332,16 @@ def test_word_counts_split_body_and_footnotes():
     assert folio_core._word_counts("Just body words.") == (3, 0)
     # An escaped ^[ is text, not a note.
     assert folio_core._word_counts("A \\^[not a note] b") == (5, 0)
+
+
+def test_image_data_url_stays_inside_the_vault(tmp_path):
+    # The desktop editor draws a note's images through the core: beside
+    # the note or found by name in the vault, never a file outside it.
+    vault = tmp_path / "vault"; (vault / "sub").mkdir(parents=True)
+    (vault / "sub" / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    (tmp_path / "secret.png").write_bytes(b"\x89PNG\r\n\x1a\nnope")
+    url = folio_core.image_data_url("pic.png", vault / "sub", vault)
+    assert url and url.startswith("data:image/png;base64,")
+    assert folio_core.image_data_url("pic.png", vault, vault)          # found by name
+    assert folio_core.image_data_url("../secret.png", vault, vault) is None
+    assert folio_core.image_data_url("missing.png", vault, vault) is None

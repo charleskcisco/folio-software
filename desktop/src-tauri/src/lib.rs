@@ -506,6 +506,7 @@ fn gui_menu(h: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>
     let view = Submenu::with_items(h, "View", true, &[
         &item("sidebar", "Show or Hide Sidebar", Some("CmdOrCtrl+Ctrl+S"))?,
         &item("outline", "Outline…", None)?,
+        &item("preview", "Print Preview", None)?,
         &item("palette", "Commands…", Some("CmdOrCtrl+P"))?,
         &sep()?,
         &item("split-right", "Split Right", None)?,

@@ -32,7 +32,7 @@ const S = {
   allNotes: [] as Note[],                 // every note, whatever the search
   query: "",
   view: "empty" as "empty" | "editor",
-  panel: "" as "" | "history" | "spell",
+  panel: "" as "" | "history" | "spell" | "preview",
   detailsOpen: false,
   detailsMode: "form" as "form" | "yaml",
   autosaveSecs: 30,
@@ -523,7 +523,24 @@ const editorOpts = () => ({
     { key: "Mod-i", run: () => editCommand("edit.italic").catch(fail) },
   ],
   onTableMenu: (items: TableMenuItem[], e: MouseEvent) => { popupMenu(items, e); },
+  resolveImage,
 });
+
+// A note's images, found by the core (beside the note, or anywhere in the
+// notes folder by name) and kept for the session.
+const imageCache = new Map<string, Promise<string | null>>();
+function resolveImage(view: EditorView, src: string): Promise<string | null> {
+  const pane = panes.find((q) => q.root.contains(view.dom));
+  const d = pane ? shownDoc(pane) : doc;
+  if (!d) return Promise.resolve(null);
+  const key = `${d.path}\u0000${src}`;
+  let p = imageCache.get(key);
+  if (!p) {
+    p = svc.call<{ url: string | null }>("image.read", { path: d.path, src }).then((r) => r.url, () => null);
+    imageCache.set(key, p);
+  }
+  return p;
+}
 
 function makePane(): Pane {
   const $details = el("section", { class: "details" });
@@ -1305,6 +1322,7 @@ function onEdit(view?: EditorView, u?: ViewUpdate) {
   clearTimeout(countTimer);
   countTimer = window.setTimeout(updateCounts, 400);
   scheduleSpelling();
+  schedulePreview();
 }
 
 // Spelling is checked by the core's aspell when typing pauses, and the
@@ -1623,6 +1641,7 @@ function renderCrumb() {
 
 function togglePanel(name: typeof S.panel) {
   S.panel = S.panel === name ? "" : name;
+  $panel.classList.toggle("wide", S.panel === "preview");
   if (S.view !== "editor") return;
   $panel.hidden = !S.panel;
   if (S.panel) renderPanel();
@@ -1636,12 +1655,78 @@ function panelHead(title: string, extra?: Node) {
 
 async function renderPanel() {
   if (!doc) return;
+  if (S.panel === "preview") { renderPreview(); return; }   // it keeps its own pages
   $panel.innerHTML = "";
   if (S.panel === "history") {
     await renderHistory();
   } else if (S.panel === "spell") {
     await renderSpelling();
   }
+}
+
+// ── Print preview ────────────────────────────────────────────────────────
+// The note's pages as its PDF would print them -- style, spacing, notes
+// and all -- redrawn a moment after typing stops. Pages are typst's SVGs,
+// each in an <img> so their ids can't collide.
+
+let previewShown: { path: string; text: string } | null = null;
+let previewTimer = 0, previewBusy = false;
+let previewURLs: string[] = [];
+
+function renderPreview() {
+  if (!doc) return;
+  // Already showing this note: just bring it up to date, keeping the pages
+  // (and the scroll) rather than flashing an empty panel.
+  if ($panel.querySelector(".preview-pages") && previewShown?.path === doc.path) {
+    schedulePreview(0);
+    return;
+  }
+  previewShown = null;
+  $panel.innerHTML = "";
+  $panel.append(panelHead("Print preview",
+    el("span", { class: "muted small preview-state", text: "Laying out…" })),
+    el("div", { class: "preview-pages" }));
+  schedulePreview(0);
+}
+
+function schedulePreview(delay = 1200) {
+  if (S.panel !== "preview") return;
+  clearTimeout(previewTimer);
+  previewTimer = window.setTimeout(async () => {
+    if (!doc || S.panel !== "preview" || S.view !== "editor") return;
+    const path = doc.path, text = currentText();
+    if (previewShown && previewShown.path === path && previewShown.text === text) return;
+    if (previewBusy) { schedulePreview(600); return; }
+    previewBusy = true;
+    const state = $panel.querySelector<HTMLElement>(".preview-state");
+    try {
+      const r = await svc.call<{ pages: string[] | null }>("preview", { path, text });
+      if (!doc || doc.path !== path || S.panel !== "preview") return;
+      const box = $panel.querySelector<HTMLElement>(".preview-pages");
+      if (!box) return;
+      if (!r.pages) {
+        if (state) state.textContent = "Can’t lay this note out";
+        return;
+      }
+      // Swap the pages in place, so the panel keeps its scroll.
+      const urls = r.pages.map((svg) => URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" })));
+      const imgs = [...box.querySelectorAll("img")];
+      urls.forEach((u, i) => {
+        if (imgs[i]) imgs[i].src = u;
+        else box.append(el("img", { class: "preview-page", src: u, alt: `Page ${i + 1}` }));
+      });
+      imgs.slice(urls.length).forEach((img) => img.remove());
+      const old = previewURLs;
+      previewURLs = urls;
+      setTimeout(() => old.forEach((u) => URL.revokeObjectURL(u)), 1000);
+      if (state) state.textContent = `${urls.length} page${urls.length === 1 ? "" : "s"}`;
+      previewShown = { path, text };
+    } catch {
+      if (state) state.textContent = "Can’t lay this note out";
+    } finally {
+      previewBusy = false;
+    }
+  }, delay);
 }
 
 function goToLine(line: number) {
@@ -1881,6 +1966,7 @@ function commands(): Command[] {
     { id: "spell", label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); } },
     { id: "history", label: "Version history", run: () => { S.panel = ""; togglePanel("history"); } },
     { id: "outline", label: "Outline", run: openOutline },
+    { id: "preview", label: "Print preview", run: () => togglePanel("preview") },
     { id: "keys", label: "Keybindings", run: showKeyGuide },
     { id: "markdown", label: "Markdown reference", run: showMarkdownRef },
   ];

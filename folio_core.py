@@ -1773,6 +1773,41 @@ def _fetch_image(url: str, dest_stem: Path) -> Path | None:
     return dest
 
 
+def _find_local_image(target: str, note_dir: Path, vault_dir: Path) -> Path | None:
+    """The image file a note's ![](target) or ![[target]] means: beside the
+    note, from the vault's top, or -- for a bare name, as Obsidian does --
+    anywhere in the vault outside hidden folders."""
+    from urllib.parse import unquote
+    rel = unquote(target)
+    cands = [note_dir / rel, vault_dir / rel]
+    if "/" not in rel and "\\" not in rel:
+        cands += [q for q in vault_dir.rglob(rel)
+                  if not any(part.startswith(".") for part in q.relative_to(vault_dir).parts)][:1]
+    for cand in cands:
+        cand = _win_long(cand)
+        if cand.is_file() and cand.suffix.lower() in _IMAGE_EXTS:
+            return cand
+    return None
+
+
+def image_data_url(target: str, note_dir: Path, vault_dir: Path) -> str | None:
+    """A note's local image as a data: URL, for the desktop editor to draw.
+    Only files inside the vault, and only images of a sensible size."""
+    p = _find_local_image(target, note_dir, vault_dir)
+    if p is None:
+        return None
+    try:
+        inside = Path(os.path.realpath(p)).is_relative_to(Path(os.path.realpath(vault_dir)))
+        if not inside or p.stat().st_size > _IMAGE_MAX_BYTES:
+            return None
+        import base64
+        mime = {v: k for k, v in _IMAGE_TYPES.items() if k != "image/jpg"}.get(
+            ".jpg" if p.suffix.lower() == ".jpeg" else p.suffix.lower(), "image/png")
+        return f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode("ascii")
+    except OSError:
+        return None
+
+
 def _localise_images(md: str, note_dir: Path, vault_dir: Path, tmp_dir: Path) -> tuple[str, list[str]]:
     """Copy or download a note's images into the export folder.
 
@@ -1810,21 +1845,11 @@ def _localise_images(md: str, note_dir: Path, vault_dir: Path, tmp_dir: Path) ->
             url = re.sub(r'(?:%22|%27|["\'])+$', "", target)
             got = _fetch_image(url, stem)
         else:
-            from urllib.parse import unquote
-            rel = unquote(target)
             got = None
-            cands = [note_dir / rel, vault_dir / rel]
-            if "/" not in rel and "\\" not in rel:
-                # Obsidian finds an attachment by its name alone, wherever
-                # in the vault it is kept.
-                cands += [q for q in vault_dir.rglob(rel)
-                          if not any(part.startswith(".") for part in q.relative_to(vault_dir).parts)][:1]
-            for cand in cands:
-                cand = _win_long(cand)
-                if cand.is_file() and cand.suffix.lower() in _IMAGE_EXTS:
-                    got = stem.with_suffix(cand.suffix.lower())
-                    shutil.copyfile(cand, got)
-                    break
+            cand = _find_local_image(target, note_dir, vault_dir)
+            if cand is not None:
+                got = stem.with_suffix(cand.suffix.lower())
+                shutil.copyfile(cand, got)
         found[target] = got.name if got else ""
         return found[target]
 
@@ -3539,7 +3564,7 @@ def _default_vault() -> Path:
 
 
 async def export_note(storage, entry, content, export_format, pdf_engine_setting, notify,
-                      export_font: str = "", pages_only: bool = False):
+                      export_font: str = "", pages_only: bool = False, preview: bool = False):
     """Export the note at entry, whose text is content, as "pdf" or "docx".
 
     Returns the exported file's path, or None when it did not export --
@@ -3554,7 +3579,11 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
     number of pages instead, writing nothing to the exports folder and
     logging nothing -- for the desktop's page count. Always through
     typst; None if typst or pandoc can't do it.
+
+    preview does the same, but returns the pages themselves, each as SVG
+    -- the desktop's print preview.
     """
+    pages_only = pages_only or preview
     if not entry:
         return None
     # Export to a flat file named only for the note itself, dropping
@@ -3823,7 +3852,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
             def _assemble():
                 shutil.copy(template, Path(tmp_dir) / "folio.typ")
                 main = _typst_wrapper(yaml, "body.typ", export_font)
-                if pages_only:
+                if pages_only and not preview:
                     # Every page marks itself; the highest mark is the
                     # page count, title page and notes pages included.
                     main = ("#set page(foreground: context [#metadata(here().page()) <folio-page>])\n"
@@ -3838,7 +3867,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
             typst_args = [typst, "compile", "--root", tmp_dir]
             typst_args += await loop.run_in_executor(
                 None, _typst_font_args, typst)
-            if pages_only:
+            if pages_only and not preview:
                 q = [typst, "query", "--root", tmp_dir] + typst_args[4:] + [
                     str(Path(tmp_dir) / "main.typ"), "<folio-page>", "--field", "value"]
                 result = await loop.run_in_executor(
@@ -3852,6 +3881,19 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
                     return max(json.loads(result.stdout) or [0])
                 except (ValueError, TypeError):
                     return None
+            if preview:
+                out = Path(tmp_dir) / "preview"
+                out.mkdir()
+                svg = [typst, "compile", "--root", tmp_dir] + typst_args[4:] + [
+                    "--format", "svg", str(Path(tmp_dir) / "main.typ"), str(out / "{0p}.svg")]
+                result = await loop.run_in_executor(
+                    None, lambda: subprocess.run(
+                        svg, capture_output=True, text=True,
+                        timeout=(_RENDER_CITE_TIMEOUT if bib_src
+                                 else _RENDER_TIMEOUT), **_no_console()))
+                if result.returncode != 0:
+                    return None
+                return [f.read_text(encoding="utf-8") for f in sorted(out.glob("*.svg"))]
             typst_args += [str(Path(tmp_dir) / "main.typ"), str(pdf_path)]
             notify("Exporting… (2/2) Rendering PDF", duration=_PROGRESS_SHOWN)
             result = await loop.run_in_executor(
