@@ -128,6 +128,9 @@ const holdWhilePressed = ViewPlugin.fromClass(class {
  *  any change to the text, or a cursor move when the mouse isn't down. */
 function redraw(u: ViewUpdate): boolean {
   if (u.docChanged || u.viewportChanged) return true;
+  // A long note is parsed in the background: when the parser reaches more
+  // of it, what it found (bold, headings...) can now hide its marks.
+  if (syntaxTree(u.startState) !== syntaxTree(u.state)) return true;
   if (u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshSyntax)))) return true;
   return (u.selectionSet || u.focusChanged) && !pressed.has(u.view);
 }
