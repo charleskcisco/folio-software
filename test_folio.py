@@ -3283,3 +3283,25 @@ def test_paragraph_after_block_quote_is_flush_left():
     out = folio_core._flush_after_block_text(xml)
     assert out.count('<w:ind w:firstLine="0"/>') == 1
     assert out.index('<w:ind w:firstLine="0"/>') < out.index('BodyText')
+
+
+def test_renumber_edits_matches_the_desktop():
+    from folio import renumber_edits
+
+    def apply(txt, touched):
+        L = txt.split("\n")
+        for j, a, b, t in renumber_edits(L, touched):
+            L[j] = L[j][:a] + t + L[j][b:]
+        return "\n".join(L)
+    cases = [
+        ("1. a\n3. b\n4. c", [1], "1. a\n2. b\n3. c"),
+        ("1. a\n2. new\n2. b\n3. c", [1], "1. a\n2. new\n3. b\n4. c"),
+        ("5. a\n9. b", [1], "5. a\n6. b"),
+        ("1. a\n   1. x\n   3. y\n2. b", [2], "1. a\n   1. x\n   2. y\n2. b"),
+        ("1. a\n\n3. b", [2], "1. a\n\n2. b"),
+        ("1. a\npara\n\n1. b", [3], "1. a\npara\n\n1. b"),
+        ("1) a\n1. b\n5) c", [2], "1) a\n1. b\n5) c"),
+        ("1. a\n2. b\n10. c", [2], "1. a\n2. b\n3. c"),
+    ]
+    for txt, touched, want in cases:
+        assert apply(txt, touched) == want, (txt, apply(txt, touched))

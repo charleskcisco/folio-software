@@ -3459,6 +3459,42 @@ def create_app(storage):
     )
     editor_area.buffer.on_text_changed += lambda buf: setattr(state, 'editor_dirty', True)
 
+    # Numbered lists keep counting 1, 2, 3 when an item is added, deleted
+    # or pasted, as on the desktop. Only lists at the cursor are looked
+    # at, and only when the cursor's line or a neighbour is a numbered
+    # item, so typing elsewhere costs one regex match per line. Notes
+    # opened from disk are left as written (Buffer.reset fires no event).
+    _renumbering = [False]
+
+    def _renumber_lists(buf):
+        if _renumbering[0]:
+            return
+        doc = buf.document
+        lines = doc.lines
+        row = doc.cursor_position_row
+        near = range(max(0, row - 1), min(len(lines), row + 2))
+        if not any(_ORDERED_ITEM.match(lines[i]) for i in near):
+            return
+        lo = max(0, row - 400)
+        edits = renumber_edits(lines[lo:row + 401], [i - lo for i in near])
+        if not edits:
+            return
+        new_lines = list(lines)
+        col = doc.cursor_position_col
+        for j, a, b, t in edits:
+            j += lo
+            new_lines[j] = new_lines[j][:a] + t + new_lines[j][b:]
+            if j == row and a < col:
+                col += len(t) - (b - a)
+        cursor = sum(len(x) + 1 for x in new_lines[:row]) + max(0, col)
+        _renumbering[0] = True
+        try:
+            buf.set_document(Document("\n".join(new_lines), cursor), bypass_readonly=True)
+        finally:
+            _renumbering[0] = False
+
+    editor_area.buffer.on_text_changed += _renumber_lists
+
     # ── Clipboard (Ctrl+C / Ctrl+V) on editor control ────────────
     _editor_cb_kb = KeyBindings()
 
@@ -5885,6 +5921,55 @@ SCHEME_NAMES = {"dark": "Dark", "light": "Warm", "green": "Green", "amber": "Amb
 
 # The id of a folder's row on the note list: never a real path.
 FOLDER_ROW = "\x00folder:"
+
+_ORDERED_ITEM = re.compile(r"^(\s*)(\d{1,9})([.)])(?=\s|$)")
+
+
+def _indent_width(s: str) -> int:
+    return len(s[:len(s) - len(s.lstrip())].replace("\t", "    "))
+
+
+def renumber_edits(lines, touched):
+    """The desktop's renumberEdits (desktop/src/gui/rules.ts): renumber the
+    numbered lists the touched lines (0-based) are in, counting on from
+    each list's first number. Returns (line, start, end, text) edits to
+    the numbers. Only the list at a touched item's own depth; a list ends
+    at a line less indented than its items that is not one of them."""
+    edits, done = {}, set()
+    for at in touched:
+        m = _ORDERED_ITEM.match(lines[at]) if 0 <= at < len(lines) else None
+        if not m:
+            continue
+        ind, sep = _indent_width(m.group(1)), m.group(3)
+
+        def is_item(t, ind=ind, sep=sep):
+            x = _ORDERED_ITEM.match(t)
+            return bool(x) and _indent_width(x.group(1)) == ind and x.group(3) == sep
+
+        def inside(t, ind=ind):
+            return not t.strip() or _indent_width(t) > ind
+
+        first = at
+        for j in range(at - 1, -1, -1):
+            if is_item(lines[j]):
+                first = j
+            elif not inside(lines[j]):
+                break
+        if (first, ind) in done:
+            continue
+        done.add((first, ind))
+        n = int(_ORDERED_ITEM.match(lines[first]).group(2))
+        for j in range(first, len(lines)):
+            t = lines[j]
+            if is_item(t):
+                x = _ORDERED_ITEM.match(t)
+                if x.group(2) != str(n):
+                    a = len(x.group(1))
+                    edits[j] = (j, a, a + len(x.group(2)), str(n))
+                n += 1
+            elif not inside(t):
+                break
+    return list(edits.values())
 
 
 # Keys a terminal can't tell apart from others (Ctrl+Tab is Tab, Ctrl+1 is
