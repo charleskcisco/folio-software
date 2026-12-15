@@ -284,7 +284,9 @@ kbd { font: 11.5px inherit; border: 1px solid var(--line); border-radius: 4px; p
 .findbar input { height: 28px; border-radius: 6px; border: 1px solid var(--line); background: var(--field); padding: 0 8px; width: 180px; }
 
 .body-row { flex: 1; min-height: 0; display: flex; }
-.doc { flex: 1; min-width: 0; overflow: auto; padding: 26px 24px 60px; }
+/* The scroll bar's room is kept even when a note doesn't scroll, so the
+   column (and its margin comments) doesn't shift when it starts to. */
+.doc { flex: 1; min-width: 0; overflow: auto; padding: 26px 24px 60px; scrollbar-gutter: stable; }
 .page { max-width: var(--page-w, 700px); margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 body.sliding .doc { overflow-x: hidden; }
 .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--muted); }

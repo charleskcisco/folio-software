@@ -242,9 +242,23 @@ const commentPlugin = ViewPlugin.fromClass(class {
 // Whether there is room right of the writing column for margin comments,
 // and how wide they may be: the space between the column and the pane's
 // edge, less a gap either side.
+// Measured again whenever the pane changes size -- the window, the sidebar,
+// a split -- which the editor itself may not notice: its column is capped
+// at the line width, so a wider window leaves it the same size.
 const marginRoom = ViewPlugin.fromClass(class {
-  constructor(readonly view: EditorView) { this.measure(); }
-  update(u: ViewUpdate) { if (u.geometryChanged) this.measure(); }
+  observer: ResizeObserver | null = null;
+  constructor(readonly view: EditorView) { this.measure(); setTimeout(() => this.watch()); }
+  // The editor may not be in its pane yet when it is made.
+  watch() {
+    if (this.observer) return;
+    const pane = this.view.dom.closest(".doc");
+    if (pane) { this.observer = new ResizeObserver(() => this.measure()); this.observer.observe(pane); }
+  }
+  update(u: ViewUpdate) {
+    this.watch();
+    if (u.geometryChanged) this.measure();
+  }
+  destroy() { this.observer?.disconnect(); }
   measure() {
     this.view.requestMeasure({
       read: (view) => {
