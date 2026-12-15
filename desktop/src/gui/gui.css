@@ -802,3 +802,13 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
   content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 14px;
   background: linear-gradient(var(--bg), transparent); pointer-events: none;
 }
+
+/* As in a native app, the window's own labels and buttons can't be
+   selected -- a double-click on the title bar (to zoom the window) used
+   to select the nearest word. Text you write or may want to copy still
+   can be. */
+body.gui { -webkit-user-select: none; user-select: none; }
+body.gui .cm-editor, body.gui input, body.gui textarea, body.gui [contenteditable="true"],
+body.gui pre, body.gui code, body.gui .path-text {
+  -webkit-user-select: text; user-select: text;
+}
