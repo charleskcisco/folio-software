@@ -784,3 +784,16 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 .panel-resizer:hover::after, body.resizing .panel-resizer::after {
   background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
 }
+
+/* A side panel's title row (and its ×) stays at the top as the panel
+   scrolls, the list or pages sliding under it and fading as they go.
+   1px short of the panel's edge, so a themed outline still shows. */
+.panel > .panel-head {
+  position: sticky; top: -15px; z-index: 3;
+  margin: -15px -15px 0; padding: 15px 15px 8px;
+  background: var(--bg);
+}
+.panel > .panel-head::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 14px;
+  background: linear-gradient(var(--bg), transparent); pointer-events: none;
+}
