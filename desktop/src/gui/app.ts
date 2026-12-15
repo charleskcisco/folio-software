@@ -2681,7 +2681,7 @@ function updateRow(): HTMLElement {
     return el("div", { class: "update-banner" },
       el("span", { class: "update-dot" }),
       el("span", { text: `Folio ${update.version} is available.` }),
-      el("button", { class: "btn small", text: "Download…", onClick: openReleasePage }));
+      el("button", { class: "btn small", text: "Download", onClick: openReleasePage }));
   }
   return el("span", { hidden: true });
 }
@@ -2888,7 +2888,7 @@ function vaultRow(): HTMLElement {
       const dir = await choosePath("folder", "Choose the folder for your notes", S.vault);
       if (!dir || dir === S.vault) return;
       if (!(await confirmDialog("Open this folder?",
-        `Folio will restart and use the notes in “${dir}”. The notes in the current folder stay where they are.`, "Restart"))) return;
+        `Folio will restart and use the notes in “${dir}”. The notes in the current folder will not be modified or moved.`, "Restart"))) return;
       await flush();
       try { await svc.call("config.set", { key: "vault", value: dir }); }
       catch (e) { fail(e); return; }
@@ -2925,7 +2925,7 @@ function fontRow(): HTMLElement {
     if (select.value !== "\u0000other") { await set(select.value); return; }
     const name = (await prompt("Other font", "Font name, as your computer lists it", custom ? current : "", "Use"))?.trim();
     if (name && installed(name)) { await set(name); }
-    else if (name) toast(`“${name}” isn't installed on this computer.`);
+    else if (name) toast(`“${name}” is not installed on this computer.`);
     select.value = S.font || DEFAULT_FONT;
     if (name && installed(name) && !FONTS.some((f) => f.name === name)) {
       select.insertBefore(el("option", { value: name, text: name }), select.lastElementChild);
@@ -2984,14 +2984,14 @@ function citationRows(): HTMLElement {
       S.citations = on;
       await setSetting("citations", on);
       draw();
-    }), "Insert citations from a Zotero (Better BibTeX) .bib file."));
+    }), "Insert citations from a .bib file."));
     if (!S.citations) return;
     const found = await svc.call<{ file: string | null; error: string | null; citekeys: string[] }>("bib.list")
       .catch(() => ({ file: null, error: null, citekeys: [] as string[] }));
-    const n = found.citekeys.length, count = `${n} citation${n === 1 ? "" : "s"}`;
+    const n = found.citekeys.length, count = `${n} source${n === 1 ? "" : "s"}`;
     const status = S.bibFile
       ? (found.error === "not_exists" ? "That file is missing." : `${count}.`)
-      : found.file ? `Found in the notes directory: ${count}.` : "No .bib file in the notes directory yet. Choose one, or export one from Zotero into it.";
+      : found.file ? `Found in the notes directory: ${count}.` : "No .bib file in the notes directory yet. Choose one.";
     box.append(pathRow({
       label: "Bibliography", path: S.bibFile || found.file || "", empty: "None chosen", note: status,
       changeText: "Choose…",
@@ -3091,28 +3091,28 @@ async function openSettings() {
         S.updateCheck = on;
         await setSetting("update_check", on);
         startUpdateChecks();
-      }), "Asks GitHub every few hours whether a newer Folio has been released."),
+      }), "Asks GitHub every few hours whether a newer version of Folio exists."),
     el("h3", { text: "Interface" }),
     settingRow("Theme", segmented("Theme", SCHEMES, S.scheme, (v) => setScheme(v)),
       "Folio's color schemes."),
     settingRow("Zoom", zoomControl(),
-      `Everything in the window, larger or smaller. ${formatCombo("Mod+=")} and ${formatCombo("Mod+-")} do the same; click the size for 100%.`),
-    settingRow("Sidebar shows", segmented("Sidebar shows", [["name", "File name"], ["title", "Title"]],
+      `Make everything in the window larger or smaller. ${formatCombo("Mod+=")} and ${formatCombo("Mod+-")} do the same; click the size for 100%.`),
+    settingRow("Sidebar labels", segmented("Sidebar labels", [["name", "File name"], ["title", "Title"]],
       S.sidebarLabel, async (v) => {
         S.sidebarLabel = v;
         await setSetting("sidebar_label", v);
         refreshList();
-      }), "A title comes from the note's frontmatter; notes without one show their file name."),
-    settingRow("Folders in the sidebar", segmented("Folders in the sidebar", [[true, "On"], [false, "Off"]],
+      }), "A title comes from the note's frontmatter; notes without one show a file name instead."),
+    settingRow("Sidebar folders", segmented("Sidebar folders", [[true, "On"], [false, "Off"]],
       S.sidebarFolders, async (on) => {
         S.sidebarFolders = on;
         await setSetting("sidebar_folders", on);
         renderList();
-      }), "Notes grouped by the folder they're in. Off lists every note newest first."),
+      }), "When on, notes are grouped by folder in the sidebar. Off lists every note newest first."),
     settingRow("Classic writerdeck interface", el("button", { class: "btn quiet small", text: "Switch…", onClick: async () => {
       if (!(await confirmDialog("Switch to the classic writerdeck interface?",
         "Folio will restart in its terminal-style interface, the one the writerdeck uses. "
-        + "Its Options screen (o) can switch back.", "Restart"))) return;
+        + "Use its Options screen (o) to switch back.", "Restart"))) return;
       await flush();
       await setSetting("interface", "terminal");
       await invoke("app_restart");
@@ -3124,7 +3124,7 @@ async function openSettings() {
         S.lineWidth = v as LineWidth;
         applyLineWidth(S.lineWidth);
         setSetting("line_width", v);
-      }), "How wide the text runs before it wraps. Full fills the pane."),
+      }), "Sets how wide the text runs before line wrapping. Full fills the pane."),
     settingRow("Save automatically", segmented("Save automatically",
       [[true, "On"], [false, "Off"]], S.autosaveSecs > 0, (on) => {
         S.autosaveSecs = on ? 30 : 0;
@@ -3142,7 +3142,7 @@ async function openSettings() {
       [["inline", "Inline ^[ ]"], ["reference", "Reference [^1]"]], S.footnoteStyle, (v) => {
         S.footnoteStyle = v as "inline" | "reference";
         setSetting("footnote_style", v);
-      }), "Inline keeps a note's text where it's cited. Reference puts [^1] there and the note at the end."),
+      }), "Inline keeps a note's text at the place it is cited. Reference puts [^1] there and the note at the end of the document."),
     settingRow("Underline misspellings", segmented("Underline misspellings",
       [[true, "On"], [false, "Off"]], S.spellUnderline, (on) => {
         S.spellUnderline = on;
@@ -3154,7 +3154,7 @@ async function openSettings() {
     settingRow("PDF engine", segmented("PDF engine", engines, S.pdfEngine, (v) => {
       S.pdfEngine = v;
       setSetting("pdf_engine", v);
-    })),
+    }), "Legacy option. Only change this if you know what you're doing."),
     exportFontRow(),
     el("h3", { text: "Hotkeys" }),
     hotkeyRows(),
