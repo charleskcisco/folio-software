@@ -212,7 +212,9 @@ fi
 # the version of the Mac that built it: 0.1.0 and 0.1.1 shipped Homebrew's
 # pandoc, which needed macOS 26, so on Sequoia the app opened, edited, and
 # failed every single export. macOS gives no hint why.
-MACOS_FLOOR="${FOLIO_MACOS_FLOOR:-15.0}"
+# 14.0: 2018-19 Intel MacBook Airs cannot go past Sonoma, and students
+# have them. (Pandoc's own releases since 3.9.0.2 / 3.8.1 need 15.)
+MACOS_FLOOR="${FOLIO_MACOS_FLOOR:-14.0}"
 if [ "$(uname -s)" = "Darwin" ]; then
   too_new=""
   while IFS= read -r f; do

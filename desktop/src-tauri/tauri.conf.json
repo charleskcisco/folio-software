@@ -47,6 +47,7 @@
       "folio-dist/": "folio/"
     },
     "macOS": {
+      "minimumSystemVersion": "14.0",
       "hardenedRuntime": true,
       "entitlements": "entitlements.plist"
     }

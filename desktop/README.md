@@ -61,7 +61,7 @@ will start on, and Homebrew builds for the Mac it is installed on: 0.1.0
 and 0.1.1 shipped Homebrew's pandoc on Apple Silicon, which needed macOS
 26, so on Sequoia every export failed while the rest of the app worked.
 freeze.sh now refuses any bundled binary that needs a newer macOS than
-`FOLIO_MACOS_FLOOR` (default 15.0). A toolchain without `bin/` falls back
+`FOLIO_MACOS_FLOOR` (default 14.0, for 2018-19 Intel MacBook Airs; the Mac pandocs are 3.9.0.2 on arm64 and 3.8.1 on Intel, the newest that start there). A toolchain without `bin/` falls back
 to the pandoc and typst on `PATH`, and that check is what catches it.
 
 **aspell** is built from source by `scripts/build-aspell.sh`, which pins

@@ -27,6 +27,11 @@ on:
 # typography of every PDF with nothing in the diff to explain it.
 env:
   PANDOC_VERSION: '3.10'
+  # The Mac builds take older pandocs: every release since these needs
+  # macOS 15, and 2018-19 Intel MacBook Airs stop at macOS 14. These are
+  # the newest whose own binaries start on 14 (Apple silicon) and 13 (Intel).
+  PANDOC_MAC_ARM64: '3.9.0.2'
+  PANDOC_MAC_X86_64: '3.8.1'
   TYPST_VERSION: 'v0.15.1'
 
 jobs:
@@ -97,8 +102,9 @@ jobs:
         run: |
           set -eux
           arch=$([ "${{ matrix.triple }}" = "aarch64-apple-darwin" ] && echo arm64 || echo x86_64)
+          v=$([ "$arch" = arm64 ] && echo "$PANDOC_MAC_ARM64" || echo "$PANDOC_MAC_X86_64")
           curl -fsSL -o pandoc.zip \
-            "https://github.com/jgm/pandoc/releases/download/${PANDOC_VERSION}/pandoc-${PANDOC_VERSION}-${arch}-macOS.zip"
+            "https://github.com/jgm/pandoc/releases/download/${v}/pandoc-${v}-${arch}-macOS.zip"
           unzip -q pandoc.zip
           curl -fsSL -o typst.tar.xz \
             "https://github.com/typst/typst/releases/download/${TYPST_VERSION}/typst-${{ matrix.triple }}.tar.xz"

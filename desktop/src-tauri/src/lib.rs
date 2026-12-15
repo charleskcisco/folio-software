@@ -164,8 +164,15 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
         use objc2_web_kit::WKWebViewConfiguration;
         let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
         let wk_config = unsafe { WKWebViewConfiguration::new(mtm) };
-        // NSWritingToolsBehaviorNone
-        let _: () = unsafe { msg_send![&*wk_config, setWritingToolsBehavior: -1isize] };
+        // NSWritingToolsBehaviorNone. Writing Tools arrived in macOS 15:
+        // on 13 and 14 the configuration has no such setter, and sending it
+        // anyway aborted Folio at launch (0.2.0-0.2.7).
+        let responds: bool = unsafe {
+            msg_send![&*wk_config, respondsToSelector: objc2::sel!(setWritingToolsBehavior:)]
+        };
+        if responds {
+            let _: () = unsafe { msg_send![&*wk_config, setWritingToolsBehavior: -1isize] };
+        }
         let w = tauri::WebviewWindowBuilder::from_config(app, &config)
             .map_err(|e| e.to_string())?
             .with_webview_configuration(wk_config)
