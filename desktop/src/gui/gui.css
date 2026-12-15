@@ -749,3 +749,7 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 /* A folded footnote's comments: cards in the margin only; without room
    for a margin they wait inside the note until it opens. */
 .editor .cm-editor:not([data-margin-room]) .cm-fn-wrap .cm-mc-anchor { display: none; }
+
+/* Body, Footnotes, Total: set apart by space, labels dimmed. */
+.status .count .count-parts { display: inline-flex; gap: 14px; }
+.status .count .count-key { opacity: 0.6; }
