@@ -78,8 +78,8 @@ let doc: Doc | null = null;     // the active tab's note
 // never holds a note itself: opening a note while it's in front opens a
 // new tab beside it. Its state is always null (there's no editor in it).
 type ToolKind = "preview" | "spell" | "history";
-const TOOL_NAME: Record<ToolKind, string> = { preview: "Export preview", spell: "Spelling", history: "Version history" };
-const TOOL_SHORT: Record<ToolKind, string> = { preview: "Preview", spell: "Spelling", history: "History" };
+const TOOL_NAME: Record<ToolKind, string> = { preview: "Export preview", spell: "Spell check", history: "Version history" };
+const TOOL_SHORT: Record<ToolKind, string> = { preview: "Preview", spell: "Spell check", history: "History" };
 const TOOL_ICON: Record<ToolKind, "file" | "check" | "clock"> = { preview: "file", spell: "check", history: "clock" };
 const TOOL_MARK = "\u0000";        // a remembered tool tab: "\0kind\0path"
 type PreviewState = { shown: string | null; busy: boolean; timer: number; urls: string[] };
@@ -1799,12 +1799,11 @@ async function noteEditor(t: Tab): Promise<Editor | null> {
   return p.editor;
 }
 
-/** A tool's page: its heading row (what it shows, and a note on it), then
- *  its content. */
-function toolPage(t: Tab, extra?: Node): HTMLElement {
+/** A tool's page, emptied for drawing. The tab names it; there's no
+ *  heading row. */
+function toolPage(t: Tab): HTMLElement {
   const page = t.view!.firstElementChild as HTMLElement;
-  page.replaceChildren(el("div", { class: "tool-head" },
-    el("span", { class: "tool-title", text: TOOL_NAME[t.tool!] }), extra ?? null));
+  page.replaceChildren();
   return page;
 }
 
@@ -1817,8 +1816,8 @@ function renderPreview(t: Tab) {
   // Already drawn: just bring it up to date, keeping the pages (and the
   // scroll) rather than flashing an empty page.
   if (t.view!.querySelector(".preview-pages")) { schedulePreview(t, 0); return; }
-  const page = toolPage(t, el("span", { class: "muted small preview-state", text: "Laying out…" }));
-  page.append(el("div", { class: "preview-pages" }));
+  const page = toolPage(t);
+  page.append(el("p", { class: "muted preview-state", text: "Laying out…" }), el("div", { class: "preview-pages" }));
   if (t.pv) t.pv.shown = null;
   schedulePreview(t, 0);
 }
@@ -1838,7 +1837,7 @@ function schedulePreview(t: Tab, delay = 1200) {
       const box = t.view?.querySelector<HTMLElement>(".preview-pages");
       if (!box) return;
       if (!r.pages) {
-        if (state) state.textContent = "Can’t lay this note out";
+        if (state) { state.hidden = false; state.textContent = "Can’t lay this note out."; }
         return;
       }
       // Swap the pages in place, so the view keeps its scroll.
@@ -1852,10 +1851,13 @@ function schedulePreview(t: Tab, delay = 1200) {
       const old = pv.urls;
       pv.urls = urls;
       setTimeout(() => old.forEach((u) => URL.revokeObjectURL(u)), 1000);
-      if (state) state.textContent = `${urls.length} page${urls.length === 1 ? "" : "s"}`;
+      if (state) state.hidden = true;
+      // The page count, where the heading used to give it: on the tab.
+      const tab = paneOf(t)?.$tabs.querySelector<HTMLElement>(".tab.on.tool-tab");
+      if (tab) tab.title = `${TOOL_NAME.preview} of ${t.doc.name}: ${urls.length} page${urls.length === 1 ? "" : "s"}`;
       pv.shown = text;
     } catch {
-      if (state) state.textContent = "Can’t lay this note out";
+      if (state) { state.hidden = false; state.textContent = "Can’t lay this note out."; }
     } finally {
       pv.busy = false;
     }
@@ -1878,7 +1880,7 @@ async function renderHistory(t: Tab) {
   ]);
   if (!t.view) return;
   const keep = t.view.scrollTop;
-  const page = toolPage(t, el("span", { class: "muted small", text: "Kept on this computer" }));
+  const page = toolPage(t);
   const nowWords = counts.words;
   const rows = [{ label: open ? "Now, in the editor" : "Now, as saved", words: nowWords, version: "", same_as_text: true } as Version,
     ...versions];
@@ -1899,8 +1901,8 @@ async function renderHistory(t: Tab) {
   t.view.scrollTop = keep;
   if (sel === 0) {
     preview.append(el("p", { class: "muted", text: versions.length
-      ? "The text as it stands. Choose an earlier version to see where it differs."
-      : "No earlier versions yet. One is kept when you open a note, when you leave it, and every few minutes while you write." }));
+      ? "The text as it stands. Choose an earlier version to see where it differs. Versions are kept on this computer."
+      : "No earlier versions yet. One is kept on this computer when you open a note, when you leave it, and every few minutes while you write." }));
     return;
   }
   const v = rows[sel];

@@ -406,8 +406,11 @@ body.sliding .doc { overflow-x: hidden; }
 .tool-view:focus { outline: none; }
 .tool-page { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
 .tool-page.wide { max-width: 760px; }
-.tool-head { display: flex; align-items: baseline; gap: 10px; padding-bottom: 6px; }
-.tool-title { flex: 1; font-weight: 600; }
+/* A tool tab's name is the whole of what it tells you, so it takes the
+   room it needs, only shrinking when the row is full. */
+.tab.tool-tab { flex: 0 1 auto; max-width: 420px; }
+/* The tab in front always shows its whole name; the others give way. */
+.tab.on { flex: 0 0 auto; max-width: 420px; }
 .tab-icon { display: inline-flex; flex: none; color: var(--muted); margin-right: -2px; }
 .tab.on .tab-icon { color: var(--accent); }
 .outline-row, .version {
