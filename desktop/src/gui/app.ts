@@ -1593,19 +1593,19 @@ function renderStatus() {
   if (!doc) return;
   const state = doc.conflict ? "Changed on disk" : doc.saving ? "Saving…"
     : currentText() === doc.saved ? "Saved" : "Edited";
-  const plural = (n: number, unit: string) => `${n.toLocaleString()} ${unit}${n === 1 ? "" : "s"}`;
+  // Every count reads the same way: a dimmed label, then its number.
+  const part = (k: string, v: number | string) =>
+    el("span", { class: "count-part" }, el("span", { class: "count-key", text: k }),
+      " " + (typeof v === "number" ? v.toLocaleString() : v));
   let label: string | HTMLElement[];
   if (countMode === "off") label = "Count off";
-  else if (countMode === "paragraphs") label = plural(paragraphs, "paragraph");
+  else if (countMode === "paragraphs") label = [part("Paragraphs", paragraphs)];
   else if (countMode === "pages") {
     const known = pages && pages.path === doc.path ? pages : null;
-    label = !known ? "Counting pages…" : known.n === null ? "Pages: can’t lay out" : plural(known.n, "page");
+    label = [part("Pages", !known ? "…" : known.n === null ? "can’t lay out" : known.n)];
   } else if (noteWords) {
-    // Space, not slashes, between the three; the labels dimmed, so the
-    // numbers carry the line.
-    label = ([["Body", bodyWords], ["Footnotes", noteWords], ["Total", words]] as const).map(([k, v]) =>
-      el("span", { class: "count-part" }, el("span", { class: "count-key", text: k }), " " + v.toLocaleString()));
-  } else label = plural(words, "word");
+    label = [part("Body", bodyWords), part("Footnotes", noteWords), part("Total", words)];
+  } else label = [part("Words", words)];
   $status.append(
     el("button", { class: "count" + (countMode === "off" ? " off" : ""),
       title: "Click to count words, paragraphs, pages, or nothing", onClick: cycleCount },
