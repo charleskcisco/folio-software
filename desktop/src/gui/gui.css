@@ -694,7 +694,7 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 }
 .editor .cm-mc.empty { font-style: italic; opacity: 0.7; }
 .editor .cm-margin-room .cm-mc-anchor::before {
-  content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 3px 0 2px;
+  content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 6px;
   border-radius: 50%; background: var(--muted); opacity: 0.55; vertical-align: 0.12em;
 }
 .editor .cm-margin-room .cm-mc-anchor:hover::before { opacity: 0.9; }
