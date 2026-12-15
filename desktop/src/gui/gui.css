@@ -745,3 +745,7 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); pointer-events: none;
 }
 .editor .cm-fn-num:hover .cm-fn-pop { display: block; }
+
+/* A folded footnote's comments: cards in the margin only; without room
+   for a margin they wait inside the note until it opens. */
+.editor .cm-editor:not([data-margin-room]) .cm-fn-wrap .cm-mc-anchor { display: none; }

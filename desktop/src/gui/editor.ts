@@ -205,10 +205,29 @@ function commentRanges(doc: string): [number, number][] {
   return [...doc.matchAll(COMMENT)].map((m) => [m.index!, m.index! + m[0].length]);
 }
 
+/** A comment's text and the length of its opening <!--- . */
+function commentParts(raw: string): { text: string; open: number } {
+  const open = raw.match(/^<!--+/)![0].length;
+  const close = raw.match(/-+->$/)![0].length;
+  return { text: open + close <= raw.length ? raw.slice(open, raw.length - close).trim() : "", open };
+}
+
 class MarginComment extends WidgetType {
   constructor(readonly text: string, readonly open: number, readonly length: number) { super(); }
   eq(o: MarginComment) { return o.text === this.text && o.open === this.open && o.length === this.length; }
   toDOM(view: EditorView) {
+    const anchor: HTMLElement = marginCard(view, this.text, this.open, this.length, () => view.posAtDOM(anchor));
+    return anchor;
+  }
+  ignoreEvent() { return true; }
+}
+
+/** The dot in the text and the card in the margin for one comment.
+ *  `start` finds where the comment begins in the note, at the moment of a
+ *  click (text may have moved since the card was drawn). */
+function marginCard(view: EditorView, text: string, openLen: number, length: number,
+                    start: () => number): HTMLElement {
+  {
     const anchor = document.createElement("span");
     anchor.className = "cm-mc-anchor";
     anchor.title = "Comment";
@@ -216,7 +235,7 @@ class MarginComment extends WidgetType {
     note.className = "cm-mc";
     const words = document.createElement("span");
     words.className = "cm-mc-text";
-    words.textContent = this.text || "Empty comment";
+    words.textContent = text || "Empty comment";
     // × on hover deletes the comment (⌘Z brings it back), and a space
     // either side of it with it, so no double space is left behind.
     const del = document.createElement("span");
@@ -226,8 +245,8 @@ class MarginComment extends WidgetType {
     del.addEventListener("mousedown", (e) => {
       e.preventDefault(); e.stopPropagation();
       let from: number;
-      try { from = view.posAtDOM(anchor); } catch { return; }
-      let to = from + this.length;
+      try { from = start(); } catch { return; }
+      let to = from + length;
       const doc = view.state.doc;
       const before = from > 0 ? doc.sliceString(from - 1, from) : "";
       const after = doc.sliceString(to, to + 1);
@@ -240,18 +259,17 @@ class MarginComment extends WidgetType {
       view.dispatch({ changes: { from, to }, selection: { anchor: from }, userEvent: "delete" });
     });
     note.append(words, del);
-    if (!this.text) note.classList.add("empty");
+    if (!text) note.classList.add("empty");
     anchor.append(note);
     anchor.addEventListener("mousedown", (e) => {
       e.preventDefault(); e.stopPropagation();
       let at: number;
-      try { at = view.posAtDOM(anchor); } catch { return; }
-      view.dispatch({ selection: { anchor: at + this.open + 1 } });
+      try { at = start(); } catch { return; }
+      view.dispatch({ selection: { anchor: at + openLen + 1 } });
       view.focus();
     });
     return anchor;
   }
-  ignoreEvent() { return true; }
 }
 
 const commentPlugin = ViewPlugin.fromClass(class {
@@ -266,7 +284,7 @@ const commentPlugin = ViewPlugin.fromClass(class {
       const open = raw.match(/^<!--+/)![0].length;
       const close = raw.match(/-+->$/)![0].length;
       if (hideSyntax && !raw.includes("\n") && !touched(view, from, to)) {
-        const text = open + close <= raw.length ? raw.slice(open, raw.length - close).trim() : "";
+        const { text } = commentParts(raw);
         b.add(from, to, Decoration.replace({ widget: new MarginComment(text, open, to - from) }));
         continue;
       }
@@ -329,10 +347,29 @@ function noteHTML(text: string): string {
     .replace(/(^|[^\w])_(?=\S)(.+?)_(?!\w)/g, "$1<em>$2</em>");
 }
 
+type NoteComment = { offset: number; text: string; open: number; length: number };
+
 class NoteNumber extends WidgetType {
-  constructor(readonly n: number, readonly text: string, readonly inside: number) { super(); }
-  eq(o: NoteNumber) { return o.n === this.n && o.text === this.text && o.inside === this.inside; }
+  constructor(readonly n: number, readonly text: string, readonly inside: number,
+              readonly comments: NoteComment[] = []) { super(); }
+  eq(o: NoteNumber) {
+    return o.n === this.n && o.text === this.text && o.inside === this.inside &&
+      JSON.stringify(o.comments) === JSON.stringify(this.comments);
+  }
   toDOM(view: EditorView) {
+    const sup = this.number(view);
+    if (!this.comments.length) return sup;
+    // A folded note's comments keep their cards in the margin, each with
+    // its dot after the number.
+    const wrap = document.createElement("span");
+    wrap.className = "cm-fn-wrap";
+    wrap.append(sup);
+    for (const c of this.comments) {
+      wrap.append(marginCard(view, c.text, c.open, c.length, () => view.posAtDOM(wrap) + c.offset));
+    }
+    return wrap;
+  }
+  number(view: EditorView): HTMLElement {
     const sup = document.createElement("sup");
     sup.className = "cm-fn-num";
     sup.textContent = String(this.n);
@@ -345,7 +382,7 @@ class NoteNumber extends WidgetType {
     sup.addEventListener("mousedown", (e) => {
       e.preventDefault(); e.stopPropagation();
       let at: number;
-      try { at = view.posAtDOM(sup); } catch { return; }
+      try { at = view.posAtDOM((sup.parentElement?.classList.contains("cm-fn-wrap") ? sup.parentElement : sup)!); } catch { return; }
       view.dispatch({ selection: { anchor: at + this.inside } });
       view.focus();
     });
@@ -381,7 +418,9 @@ const noteNumbers = ViewPlugin.fromClass(class {
       const line = view.state.doc.lineAt(note.from);
       if (line.text.trimStart().startsWith("|")) continue;      // a table's
       b.add(note.from, note.to, Decoration.replace({
-        widget: new NoteNumber(n, note.text.replace(COMMENT, " ").replace(/\s+/g, " "), note.inline ? 2 : 1),
+        widget: new NoteNumber(n, note.text.replace(COMMENT, " ").replace(/\s+/g, " "), note.inline ? 2 : 1,
+          comments.filter(([a, z]) => note.from <= a && z <= note.to)
+            .map(([a, z]) => ({ offset: a - note.from, length: z - a, ...commentParts(text.slice(a, z)) }))),
       }));
     }
     return b.finish();
