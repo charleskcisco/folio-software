@@ -36,8 +36,6 @@ const markdownStyle = HighlightStyle.define([
   // The syntax itself: #, *, >, list markers, link brackets.
   { tag: [t.processingInstruction, t.meta, t.punctuation, t.labelName], color: "var(--muted)" },
   { tag: t.list, color: "var(--fg)" },
-  // <!-- comments -->: a quiet box, since exports leave them out.
-  { tag: t.comment, class: "cm-md-comment" },
 ]);
 
 // ── Footnotes ────────────────────────────────────────────────────────────
@@ -95,6 +93,39 @@ const footnotePlugin = ViewPlugin.fromClass(class {
   }
 }, { decorations: (v) => v.decorations });
 
+// ── Comments ─────────────────────────────────────────────────────────────
+// <!-- a comment -->, which exports leave out, drawn as one quiet box with
+// its <!-- and --> dimmed. The box is the outermost mark (Prec.highest),
+// so nothing inside it splits it into pieces.
+
+const COMMENT = /<!--[\s\S]*?-->/g;
+const commentBox = Decoration.mark({ class: "cm-comment" });
+const commentDelim = Decoration.mark({ class: "cm-comment-delim" });
+
+function commentRanges(doc: string): [number, number][] {
+  return [...doc.matchAll(COMMENT)].map((m) => [m.index!, m.index! + m[0].length]);
+}
+
+const commentPlugin = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(view: EditorView) { this.decorations = this.build(view); }
+  update(u: ViewUpdate) { if (u.docChanged) this.decorations = this.build(u.view); }
+  build(view: EditorView): DecorationSet {
+    const doc = view.state.doc.toString();
+    const b = new RangeSetBuilder<Decoration>();
+    for (const [from, to] of commentRanges(doc)) {
+      const open = doc.slice(from).match(/^<!--+/)![0].length;
+      const close = doc.slice(from, to).match(/-+->$/)![0].length;
+      b.add(from, to, commentBox);
+      if (open + close <= to - from) {
+        b.add(from, from + open, commentDelim);
+        b.add(to - close, to, commentDelim);
+      }
+    }
+    return b.finish();
+  }
+}, { decorations: (v) => v.decorations });
+
 // ── Spelling underlines ─────────────────────────────────────────────────
 
 const setMisspelled = StateEffect.define<string[]>();
@@ -121,13 +152,16 @@ const spellingPlugin = ViewPlugin.fromClass(class {
     const words = view.state.field(misspelledWords);
     const b = new RangeSetBuilder<Decoration>();
     if (!words.size) return b.finish();
+    // Not inside comments: they're notes to yourself, never exported.
+    const comments = commentRanges(view.state.doc.toString());
+    const inComment = (p: number) => comments.some(([a, z]) => p >= a && p < z);
     for (const { from, to } of view.visibleRanges) {
       const text = view.state.doc.sliceString(from, to);
       for (const m of text.matchAll(WORD)) {
         const w = m[0].replace(/^['’]+|['’]+$/g, "");
         if (words.has(w.toLowerCase())) {
           const start = from + m.index! + m[0].indexOf(w);
-          b.add(start, start + w.length, underline);
+          if (!inComment(start)) b.add(start, start + w.length, underline);
         }
       }
     }
@@ -432,6 +466,7 @@ export function createEditor(parent: HTMLElement, opts: {
     misspelledWords,
     spellingPlugin,
     footnotePlugin,
+    Prec.highest(commentPlugin),
     listPlugin,
     folding,
     headingFoldPlugin,
