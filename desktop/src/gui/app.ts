@@ -2681,7 +2681,7 @@ function updateRow(): HTMLElement {
     return el("div", { class: "update-banner" },
       el("span", { class: "update-dot" }),
       el("span", { text: `Folio ${update.version} is available.` }),
-      el("button", { class: "btn small", text: "Download", onClick: openReleasePage }));
+      el("button", { class: "btn small", text: "Download…", onClick: openReleasePage }));
   }
   return el("span", { hidden: true });
 }

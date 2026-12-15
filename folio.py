@@ -4713,9 +4713,9 @@ def create_app(storage):
                  "  (applies on restart)"))
         items += [
             ("titles",
-             f"List shows: {'title' if state.list_titles else 'file name'}"),
+             f"List labels: {'title' if state.list_titles else 'file name'}"),
             ("folders",
-             f"Folders in the list: {'on' if state.group_folders else 'off'}"),
+             f"List folders: {'on' if state.group_folders else 'off'}"),
         ]
         # The preview pane does nothing on a narrow display (list-only
         # layout), so only offer it where it has an effect.
@@ -4876,6 +4876,10 @@ def create_app(storage):
                             " compare PDF engines.")
                         continue
                     state.pdf_engine = nxt
+                    # As desktop Settings says beside it.
+                    show_notification(
+                        state, "Legacy option. Only change this if you"
+                        " know what you're doing.", duration=4.0)
                     cfg = _load_config()
                     cfg["pdf_engine"] = state.pdf_engine
                     _save_config(cfg)
