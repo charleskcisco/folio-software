@@ -295,7 +295,7 @@ function buildLayout() {
     pill("search", "Open a note", "Mod+O", () => quickOpen("here")));
   $status = el("footer", { class: "status" });
   $main = el("main", { class: "main" }, toolbar, $banner, $findBar,
-    el("div", { class: "body-row" }, $panes, empty, $panel), $status);
+    el("div", { class: "body-row" }, $panes, empty, previewResizer(), $panel), $status);
   document.body.append(sidebar, $main, brand,
     el("div", { id: "overlay", hidden: true }),
     el("div", { id: "toast", role: "status", hidden: true }));
@@ -378,6 +378,7 @@ function setView(view: typeof S.view) {
   $panes.hidden = view !== "editor";
   ($main.querySelector(".empty") as HTMLElement).hidden = view !== "empty";
   $panel.hidden = view !== "editor" || !S.panel;
+  syncPanelWidth();
   placeChrome();
   renderStatus();
   renderCrumb();
@@ -1642,9 +1643,52 @@ function renderCrumb() {
 function togglePanel(name: typeof S.panel) {
   S.panel = S.panel === name ? "" : name;
   $panel.classList.toggle("wide", S.panel === "preview");
-  if (S.view !== "editor") return;
+  if (S.view !== "editor") { syncPanelWidth(); return; }
   $panel.hidden = !S.panel;
+  syncPanelWidth();
   if (S.panel) renderPanel();
+}
+
+// The print preview's width: dragged by the handle on its left edge,
+// kept between launches; double-click puts it back.
+let previewWidth = Number(localStorage.getItem("folio.previewWidth")) || 0;
+function syncPanelWidth() {
+  const wide = S.panel === "preview" && !$panel.hidden;
+  const max = Math.max(320, window.innerWidth - 480);
+  $panel.style.flexBasis = wide && previewWidth ? `${Math.min(Math.max(previewWidth, 320), max)}px` : "";
+  const handle = document.querySelector<HTMLElement>(".panel-resizer");
+  if (handle) handle.hidden = !wide;
+}
+window.addEventListener("resize", () => syncPanelWidth());
+function previewResizer(): HTMLElement {
+  const handle = el("div", { class: "panel-resizer", hidden: true, role: "separator",
+    "aria-orientation": "vertical", "aria-label": "Resize the print preview",
+    title: "Drag to resize; double-click to reset" });
+  handle.addEventListener("pointerdown", (e: PointerEvent) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing");
+    const right = $panel.getBoundingClientRect().right;
+    const move = (ev: PointerEvent) => {
+      previewWidth = Math.round(right - ev.clientX);
+      syncPanelWidth();
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      document.body.classList.remove("resizing");
+      previewWidth = Math.round($panel.getBoundingClientRect().width);
+      localStorage.setItem("folio.previewWidth", String(previewWidth));
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up, { once: true });
+    handle.addEventListener("lostpointercapture", up, { once: true });
+  });
+  handle.addEventListener("dblclick", () => {
+    previewWidth = 0;
+    localStorage.removeItem("folio.previewWidth");
+    syncPanelWidth();
+  });
+  return handle;
 }
 
 function panelHead(title: string, extra?: Node) {

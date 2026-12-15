@@ -772,3 +772,15 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
   padding: 2px 8px; border: 1px dashed var(--line); border-radius: 5px;
 }
 .editor .cm-image:not(.block) img { max-height: 160px; }
+
+/* The print preview's resize handle: no width of its own in the row (it
+   takes back one gap), an 8px grip straddling the gap. */
+.panel-resizer { flex: none; width: 0; margin-left: -6px; position: relative; z-index: 5; }
+.panel-resizer[hidden] { display: none; }
+.panel-resizer::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 8px;
+  cursor: col-resize; touch-action: none;
+}
+.panel-resizer:hover::after, body.resizing .panel-resizer::after {
+  background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
+}
