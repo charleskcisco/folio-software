@@ -1602,6 +1602,7 @@ def _postprocess_docx(docx_path: str, yaml: dict) -> None:
 
                 if item.filename == "word/document.xml":
                     data = _autofit_tables(data)
+                    data = _flush_after_block_text(data.decode("utf-8")).encode("utf-8")
                     if not has_cover:
                         data = re.sub(rb"<w:titlePg\s*/>", b"", data)
                 elif strip_headers and is_header:
@@ -1868,9 +1869,72 @@ _BODY_PRELUDE = (
 )
 
 
+_PARA_START = re.compile(r"[^\s#=+\-/<\]`$|]")
+
+
+def _flush_after_quotes(text: str) -> str:
+    """Start the paragraph after a block quotation flush left.
+
+    Text after a block quote usually carries on the paragraph that
+    introduced it (Chicago 13.24, MLA), so it is not indented as a new
+    paragraph would be. Markdown cannot tell the two apart; flush left is
+    the common case. Only top-level quotes: pandoc writes them as
+    `#quote(block: true)[` ... `]` at the start of a line.
+    """
+    lines = text.split("\n")
+    out, i, in_quote = [], 0, False
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        if line.startswith("#quote(block: true)["):
+            in_quote = True
+            continue
+        if not (in_quote and line == "]"):
+            continue
+        in_quote = False
+        j = i
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+        if j >= len(lines) or not _PARA_START.match(lines[j]):
+            continue
+        k = j
+        while k < len(lines) and lines[k].strip():
+            k += 1
+        out.extend(lines[i:j])
+        out.append("#par(first-line-indent: 0pt)[" + lines[j])
+        out.extend(lines[j + 1:k])
+        out[-1] += "]"
+        i = k
+    return "\n".join(out)
+
+
 def _add_body_prelude(body_path: Path) -> None:
     text = body_path.read_text(encoding="utf-8")
-    body_path.write_text(_BODY_PRELUDE + text, encoding="utf-8")
+    body_path.write_text(_BODY_PRELUDE + _flush_after_quotes(text), encoding="utf-8")
+
+
+def _flush_after_block_text(xml: str) -> str:
+    """The docx twin of _flush_after_quotes: the first paragraph after a
+    block quotation (pandoc's BlockText style) loses its first-line
+    indent."""
+    paras = list(re.finditer(r"<w:p>.*?</w:p>|<w:p [^>]*>.*?</w:p>", xml, flags=re.S))
+    out, last, prev_quote = [], 0, False
+    for m in paras:
+        p = m.group(0)
+        style = re.search(r'<w:pStyle w:val="([^"]+)"', p)
+        style = style.group(1) if style else ""
+        if prev_quote and style != "BlockText":
+            if style in ("FirstParagraph", "BodyText") and "<w:ind " not in p:
+                p = re.sub(r'(<w:pStyle w:val="[^"]+"\s*/>)', r'\1<w:ind w:firstLine="0"/>', p, count=1)
+            prev_quote = False
+        if style == "BlockText":
+            prev_quote = True
+        out.append(xml[last:m.start()])
+        out.append(p)
+        last = m.end()
+    out.append(xml[last:])
+    return "".join(out)
 
 
 def _typst_error_summary(err: str, tmp_dir: str = "") -> str:

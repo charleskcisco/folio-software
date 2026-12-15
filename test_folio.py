@@ -3268,3 +3268,18 @@ def test_line_width_from_old_editor_width(monkeypatch):
     assert LINE_WIDTH_COLUMNS["medium"] == 90 and LINE_WIDTH_COLUMNS["full"] == 0
     monkeypatch.setenv("FOLIO_HOST", "desktop")
     assert _line_width_from({}) == "medium"                     # as the desktop's window
+
+
+def test_paragraph_after_block_quote_is_flush_left():
+    typ = ("Intro.\n\n#quote(block: true)[\nQuoted text.\n]\n\nCarries on\nover two lines.\n\n"
+           "Next paragraph.\n\n#quote(block: true)[\nQ.\n]\n\n= Heading\n")
+    out = folio_core._flush_after_quotes(typ)
+    assert "#par(first-line-indent: 0pt)[Carries on\nover two lines.]" in out
+    assert "\nNext paragraph.\n" in out          # only the one right after
+    assert "#par(first-line-indent: 0pt)[= Heading" not in out
+    xml = ('<w:p><w:pPr><w:pStyle w:val="BlockText" /></w:pPr></w:p>'
+           '<w:p><w:pPr><w:pStyle w:val="FirstParagraph" /></w:pPr></w:p>'
+           '<w:p><w:pPr><w:pStyle w:val="BodyText" /></w:pPr></w:p>')
+    out = folio_core._flush_after_block_text(xml)
+    assert out.count('<w:ind w:firstLine="0"/>') == 1
+    assert out.index('<w:ind w:firstLine="0"/>') < out.index('BodyText')
