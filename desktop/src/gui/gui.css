@@ -787,11 +787,16 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 
 /* A side panel's title row (and its ×) stays at the top as the panel
    scrolls, the list or pages sliding under it and fading as they go.
-   1px short of the panel's edge, so a themed outline still shows. */
+   Flush to the panel's edge, so nothing shows through above it. */
 .panel > .panel-head {
-  position: sticky; top: -15px; z-index: 3;
-  margin: -15px -15px 0; padding: 15px 15px 8px;
+  position: sticky; top: -16px; z-index: 3;
+  margin: -16px -16px 0; padding: 16px 16px 8px;
   background: var(--bg);
+}
+/* Green and amber outline their panels; the header covers that edge, so
+   it draws the outline's top and sides itself. */
+[data-theme="green"] .panel > .panel-head, [data-theme="amber"] .panel > .panel-head {
+  box-shadow: inset 0 1px 0 var(--line), inset 1px 0 0 var(--line), inset -1px 0 0 var(--line);
 }
 .panel > .panel-head::after {
   content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 14px;
