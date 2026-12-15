@@ -269,7 +269,9 @@ const marginRoom = ViewPlugin.fromClass(class {
       },
       write: (room, view) => {
         const w = Math.min(260, room - 28);
-        view.dom.classList.toggle("cm-margin-room", w >= 150);
+        // An attribute, not a class: CodeMirror rewrites the editor's class
+        // list whenever focus comes or goes, which took a class away.
+        view.dom.toggleAttribute("data-margin-room", w >= 150);
         view.dom.style.setProperty("--mc-w", `${Math.max(w, 0)}px`);
       },
     });

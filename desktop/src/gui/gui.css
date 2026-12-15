@@ -695,22 +695,22 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
   box-decoration-break: clone; -webkit-box-decoration-break: clone;
 }
 .editor .cm-mc.empty { font-style: italic; opacity: 0.7; }
-.editor .cm-margin-room .cm-mc-anchor::before {
+.editor [data-margin-room] .cm-mc-anchor::before {
   content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 6px;
   border-radius: 50%; background: var(--muted); opacity: 0.55; vertical-align: 0.12em;
 }
-.editor .cm-margin-room .cm-mc-anchor:hover::before { opacity: 0.9; }
+.editor [data-margin-room] .cm-mc-anchor:hover::before { opacity: 0.9; }
 /* Inline as specified, so the note's top is its own line's (an absolute
    box takes its static position as laid out with the display it was
    given); the clamp is on the words inside. */
-.editor .cm-margin-room .cm-mc {
+.editor [data-margin-room] .cm-mc {
   position: absolute; left: calc(100% + 28px); width: var(--mc-w); box-sizing: border-box; display: inline;
   font: 13.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   padding: 5px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel);
   margin-top: 0.2em; white-space: normal; text-indent: 0;
 }
-.editor .cm-margin-room .cm-mc-text {
+.editor [data-margin-room] .cm-mc-text {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden;
 }
-.editor .cm-margin-room .cm-mc-anchor:hover .cm-mc { color: var(--fg); z-index: 2; }
-.editor .cm-margin-room .cm-mc-anchor:hover .cm-mc-text { -webkit-line-clamp: unset; }
+.editor [data-margin-room] .cm-mc-anchor:hover .cm-mc { color: var(--fg); z-index: 2; }
+.editor [data-margin-room] .cm-mc-anchor:hover .cm-mc-text { -webkit-line-clamp: unset; }
