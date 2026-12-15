@@ -375,11 +375,13 @@ const noteNumbers = ViewPlugin.fromClass(class {
       else { n = ++next; numbers.set(note.label!, n); }
       if (touched(view, note.from, note.to)) continue;
       if (text.slice(note.from, note.to).includes("\n")) continue;
-      if (comments.some(([a, z]) => note.from < z && note.to > a)) continue;
+      // A note inside a comment stays as typed; a comment inside a note
+      // folds away with it.
+      if (comments.some(([a, z]) => a <= note.from && note.to <= z)) continue;
       const line = view.state.doc.lineAt(note.from);
       if (line.text.trimStart().startsWith("|")) continue;      // a table's
       b.add(note.from, note.to, Decoration.replace({
-        widget: new NoteNumber(n, note.text, note.inline ? 2 : 1),
+        widget: new NoteNumber(n, note.text.replace(COMMENT, " ").replace(/\s+/g, " "), note.inline ? 2 : 1),
       }));
     }
     return b.finish();
