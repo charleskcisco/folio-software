@@ -458,7 +458,18 @@ class Service:
         return {"text": new_text, "count": count}
 
     async def counts(self, text):
-        return {"words": core._word_count(text), "paragraphs": core._para_count(text)}
+        body, notes = core._word_counts(text)
+        return {"words": body + notes, "body": body, "notes": notes,
+                "paragraphs": core._para_count(text)}
+
+    async def pages(self, path, text):
+        """How many pages the note's PDF would run to; null when it can't
+        be laid out (no typst, a missing bibliography, an error)."""
+        e = self._entry(path)
+        n = await core.export_note(self.storage, e, text, "pdf", "typst", lambda *a, **k: None,
+                                   export_font=str(core._load_config().get("export_font") or ""),
+                                   pages_only=True)
+        return {"pages": n}
 
     # ── settings and files ──
 

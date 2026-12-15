@@ -3317,3 +3317,18 @@ def test_reference_footnotes_and_comments():
     assert t == "A[^1] b.[^2]\n\n[^1]: One.\n[^2]: " and c == len(t)
     t, c = insert_comment("ab", 1)
     assert t == "a<!---  --->b" and t[c - 1:c + 1] == "  "
+
+
+def test_word_counts_split_body_and_footnotes():
+    # The status bar's body / footnotes / total: frontmatter and comments
+    # count as nothing, an inline note's words (brackets and all) and a
+    # [^label]: definition's (with its indented continuation) as notes,
+    # and a [^label] reference as nothing.
+    text = ("---\ntitle: T\n---\n\n"
+            "One two three.^[Note one [nested] here.] Four five "
+            "<!--- not counted at all ---> six.[^a]\n\nSeven.\n\n"
+            "[^a]: Def words here\n    and a continuation.\n")
+    assert folio_core._word_counts(text) == (7, 10)
+    assert folio_core._word_counts("Just body words.") == (3, 0)
+    # An escaped ^[ is text, not a note.
+    assert folio_core._word_counts("A \\^[not a note] b") == (5, 0)

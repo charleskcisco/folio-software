@@ -1324,25 +1324,56 @@ function scheduleSpelling(delay = 1200) {
   }, delay);
 }
 
-let words = 0, paragraphs = 0;
-// What the status bar counts, as ^W cycles it on the deck: words,
-// paragraphs, or nothing. Clicking the count moves to the next.
-type CountMode = "words" | "paragraphs" | "off";
-let countMode: CountMode = (["words", "paragraphs", "off"] as const)
-  .find((m) => m === localStorage.getItem("folio.count")) ?? "words";
+let words = 0, bodyWords = 0, noteWords = 0, paragraphs = 0;
+// What the status bar counts: words (body and footnotes apart, comments
+// left out), paragraphs, pages as the PDF would run, or nothing.
+// Clicking the count moves to the next.
+type CountMode = "words" | "paragraphs" | "pages" | "off";
+const COUNT_MODES: CountMode[] = ["words", "paragraphs", "pages", "off"];
+let countMode: CountMode = COUNT_MODES.find((m) => m === localStorage.getItem("folio.count")) ?? "words";
 function cycleCount() {
-  countMode = countMode === "words" ? "paragraphs" : countMode === "paragraphs" ? "off" : "words";
+  countMode = COUNT_MODES[(COUNT_MODES.indexOf(countMode) + 1) % COUNT_MODES.length];
   localStorage.setItem("folio.count", countMode);
   renderStatus();
+  if (countMode === "pages") countPages(0);
 }
 async function updateCounts() {
   if (!doc) return;
   try {
-    const r = await svc.call<{ words: number; paragraphs: number }>("counts", { text: cur.editor.getText() });
+    const r = await svc.call<{ words: number; body: number; notes: number; paragraphs: number }>(
+      "counts", { text: cur.editor.getText() });
     words = r.words;
+    bodyWords = r.body;
+    noteWords = r.notes;
     paragraphs = r.paragraphs;
     renderStatus();
   } catch { /* the count is cosmetic */ }
+  if (countMode === "pages") countPages(1500);
+}
+
+// Pages: the note laid out as its PDF would be, in the background, a
+// moment after typing stops. One at a time; the latest text wins.
+let pages: { path: string; text: string; n: number | null } | null = null;
+let pagesTimer = 0, pagesBusy = false;
+function countPages(delay: number) {
+  clearTimeout(pagesTimer);
+  pagesTimer = window.setTimeout(async () => {
+    if (!doc || countMode !== "pages") return;
+    // The whole note: style and spacing live in the frontmatter.
+    const path = doc.path, text = currentText();
+    if (pages && pages.path === path && pages.text === text) return;
+    if (pagesBusy) { countPages(800); return; }
+    pagesBusy = true;
+    try {
+      const r = await svc.call<{ pages: number | null }>("pages", { path, text });
+      pages = { path, text, n: r.pages };
+    } catch {
+      pages = { path, text, n: null };
+    } finally {
+      pagesBusy = false;
+    }
+    renderStatus();
+  }, delay);
 }
 
 function applyEdit(newText: string, cursor: number) {
@@ -1562,12 +1593,20 @@ function renderStatus() {
   if (!doc) return;
   const state = doc.conflict ? "Changed on disk" : doc.saving ? "Saving…"
     : currentText() === doc.saved ? "Saved" : "Edited";
-  const n = countMode === "words" ? words : paragraphs;
-  const unit = countMode === "words" ? "word" : "paragraph";
+  const plural = (n: number, unit: string) => `${n.toLocaleString()} ${unit}${n === 1 ? "" : "s"}`;
+  let label: string;
+  if (countMode === "off") label = "Count off";
+  else if (countMode === "paragraphs") label = plural(paragraphs, "paragraph");
+  else if (countMode === "pages") {
+    const known = pages && pages.path === doc.path ? pages : null;
+    label = !known ? "Counting pages…" : known.n === null ? "Pages: can’t lay out" : plural(known.n, "page");
+  } else if (noteWords) {
+    label = `Body ${bodyWords.toLocaleString()} / Footnotes ${noteWords.toLocaleString()} / Total ${words.toLocaleString()}`;
+  } else label = plural(words, "word");
   $status.append(
     el("button", { class: "count" + (countMode === "off" ? " off" : ""),
-      title: "Click to count words, paragraphs, or neither", onClick: cycleCount },
-      el("span", { text: countMode === "off" ? "Count off" : `${n.toLocaleString()} ${unit}${n === 1 ? "" : "s"}` })),
+      title: "Click to count words, paragraphs, pages, or nothing", onClick: cycleCount },
+      el("span", { text: label })),
     el("span", { class: "save-state", text: state }));
 }
 

@@ -3273,6 +3273,53 @@ def _para_count(text):
     return sum(1 for p in re.split(r"\n\s*\n", body) if p.strip())
 
 
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_NOTE_DEF_RE = re.compile(r"^\[\^[^\]\s]+\]:[^\n]*(?:\n(?:[ \t]+\S[^\n]*|[ \t]*(?=\n[ \t]+\S)))*", re.M)
+
+
+def _word_counts(text):
+    """Words in the body and in the footnotes, leaving out the frontmatter
+    and comments -- what a word limit counts, and what it usually doesn't.
+
+    Footnotes are ^[inline notes] and [^label]: definitions (with their
+    indented continuation lines); a [^label] reference counts as nothing.
+    Returns (body, notes).
+    """
+    body = re.sub(r"^---\n.*?\n---\n?", "", text, count=1, flags=re.DOTALL)
+    body = _COMMENT_RE.sub(" ", body)
+    notes = []
+
+    def take_def(m):
+        notes.append(re.sub(r"^\[\^[^\]\s]+\]:", "", m.group()))
+        return " "
+    body = _NOTE_DEF_RE.sub(take_def, body)
+    out, i, n = [], 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == "\\":
+            out.append(body[i:i + 2]); i += 2; continue
+        if c == "^" and i + 1 < n and body[i + 1] == "[":
+            depth, j = 0, i + 1
+            while j < n:
+                if body[j] == "\\":
+                    j += 2; continue
+                if body[j] == "[":
+                    depth += 1
+                elif body[j] == "]":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j < n:
+                notes.append(body[i + 2:j])
+                out.append(" ")
+                i = j + 1
+                continue
+        out.append(c); i += 1
+    body = re.sub(r"\[\^[^\]\s]+\]", "", "".join(out))
+    return len(body.split()), sum(len(t.split()) for t in notes)
+
+
 def _word_count(text):
     """Count words in text (excluding YAML frontmatter)."""
     body = re.sub(r"^---\n.*?\n---\n?", "", text, count=1, flags=re.DOTALL)
@@ -3492,7 +3539,7 @@ def _default_vault() -> Path:
 
 
 async def export_note(storage, entry, content, export_format, pdf_engine_setting, notify,
-                      export_font: str = ""):
+                      export_font: str = "", pages_only: bool = False):
     """Export the note at entry, whose text is content, as "pdf" or "docx".
 
     Returns the exported file's path, or None when it did not export --
@@ -3502,6 +3549,11 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
 
     pdf_engine_setting is the Options choice ("typst" or "libreoffice");
     _pdf_engine decides from it and the note's own frontmatter.
+
+    pages_only lays the note out as its PDF would be and returns the
+    number of pages instead, writing nothing to the exports folder and
+    logging nothing -- for the desktop's page count. Always through
+    typst; None if typst or pandoc can't do it.
     """
     if not entry:
         return None
@@ -3522,6 +3574,12 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
     # differs.
     engine = (_pdf_engine(yaml, pdf_engine_setting)
               if export_format == "pdf" else "libreoffice")
+    if pages_only:
+        # Counted as typst lays it out; a note that asks for LibreOffice
+        # would come out differently, so it gets no count rather than a
+        # wrong one.
+        if engine != "typst":
+            return None
     export_dir = (storage.pdf_dir if export_format == "pdf"
                   else storage.docx_dir)
 
@@ -3586,6 +3644,8 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
         return f"{code} ({name}){hint}"
 
     def _log_export_error(stage, cmd, result):
+        if pages_only:
+            return None
         # The on-screen notification is fleeting and truncated on a
         # writerdeck, so write the full command, exit code, and output
         # somewhere durable.
@@ -3621,7 +3681,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
     # some setups (e.g. Syncthing-managed folders) -- LibreOffice/pandoc
     # then fail with an I/O access-denied error. Repair it, or report
     # clearly rather than failing deep in a subprocess.
-    if not _ensure_writable(export_dir):
+    if not pages_only and not _ensure_writable(export_dir):
         notify(f"Export folder not writable: {_fmt_dest(export_dir)}")
         return None
 
@@ -3762,8 +3822,13 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
             # granting it access to the vault.
             def _assemble():
                 shutil.copy(template, Path(tmp_dir) / "folio.typ")
-                (Path(tmp_dir) / "main.typ").write_text(
-                    _typst_wrapper(yaml, "body.typ", export_font), encoding="utf-8")
+                main = _typst_wrapper(yaml, "body.typ", export_font)
+                if pages_only:
+                    # Every page marks itself; the highest mark is the
+                    # page count, title page and notes pages included.
+                    main = ("#set page(foreground: context [#metadata(here().page()) <folio-page>])\n"
+                            + main)
+                (Path(tmp_dir) / "main.typ").write_text(main, encoding="utf-8")
 
             await loop.run_in_executor(None, _assemble)
             # --font-path, so the bundled faces are found whether or
@@ -3773,6 +3838,20 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
             typst_args = [typst, "compile", "--root", tmp_dir]
             typst_args += await loop.run_in_executor(
                 None, _typst_font_args, typst)
+            if pages_only:
+                q = [typst, "query", "--root", tmp_dir] + typst_args[4:] + [
+                    str(Path(tmp_dir) / "main.typ"), "<folio-page>", "--field", "value"]
+                result = await loop.run_in_executor(
+                    None, lambda: subprocess.run(
+                        q, capture_output=True, text=True,
+                        timeout=(_RENDER_CITE_TIMEOUT if bib_src
+                                 else _RENDER_TIMEOUT), **_no_console()))
+                if result.returncode != 0:
+                    return None
+                try:
+                    return max(json.loads(result.stdout) or [0])
+                except (ValueError, TypeError):
+                    return None
             typst_args += [str(Path(tmp_dir) / "main.typ"), str(pdf_path)]
             notify("Exporting… (2/2) Rendering PDF", duration=_PROGRESS_SHOWN)
             result = await loop.run_in_executor(
