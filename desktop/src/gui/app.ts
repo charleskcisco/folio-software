@@ -1075,9 +1075,7 @@ function renderPaneTabs(p: Pane) {
     title: `${dir < 0 ? "Back" : "Forward"} (${formatCombo(keyFor(dir < 0 ? "back" : "forward")) || "no key"})`,
     disabled: !((dir < 0 ? at?.back : at?.fwd)?.length),
     onClick: () => { focusPane(p); tabHistory(dir); } }, icon("chevron", 14));
-  // A tool tab has no history: its arrows go, keeping their place so the
-  // tabs don't shift as you move between it and a note.
-  if (p.tabs.length) $t.append(el("span", { class: "tab-nav" + (at?.tool ? " away" : "") }, navBtn(-1), navBtn(1)));
+  if (p.tabs.length) $t.append(el("span", { class: "tab-nav" }, navBtn(-1), navBtn(1)));
   p.tabs.forEach((t, i) => {
     const on = i === p.active && S.view === "editor";
     const close = el("span", { class: "tab-close", role: "button", "aria-label": `Close ${t.doc.name}`,
@@ -1154,8 +1152,10 @@ function dragTab(from: Pane, i: number, tab: HTMLElement, down: PointerEvent) {
   };
   const showZone = (d: Drop) => {
     if (!d) { zone?.remove(); zone = null; return; }
-    const r = d.pane.root.getBoundingClientRect();
-    let { left, top, width, height } = r;
+    // Always the document's own area, never its tab row: the same shape
+    // whether the window is split or not.
+    const body = d.pane.root.querySelector(".doc-panel") ?? d.pane.root;
+    let { left, top, width, height } = body.getBoundingClientRect();
     if (d.edge === "left" || d.edge === "right") { width /= 2; if (d.edge === "right") left += width; }
     if (d.edge === "top" || d.edge === "bottom") { height /= 2; if (d.edge === "bottom") top += height; }
     if (!zone) { zone = el("div", { class: "drop-zone" }); document.body.append(zone); }

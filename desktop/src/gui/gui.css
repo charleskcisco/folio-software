@@ -408,7 +408,6 @@ body.sliding .doc { overflow-x: hidden; }
 .tool-page.wide { max-width: 760px; }
 /* A tool tab's name is the whole of what it tells you, so it takes the
    room it needs, only shrinking when the row is full. */
-.tab-nav.away { visibility: hidden; }
 /* Every tab is as wide as its name -- the same in front or behind, so
    nothing jumps as you switch. Short of room, the tabs behind shrink;
    the one in front always shows its whole name. */
