@@ -4,7 +4,7 @@
 // this and the deck behave identically; this file only draws and asks.
 import { invoke } from "@tauri-apps/api/core";
 import { Service, ServiceError, CHANGED_ON_DISK } from "./service";
-import { createEditor, isFromOtherPane, withChanges, type Editor } from "./editor";
+import { createEditor, isFromOtherPane, setHideSyntax, withChanges, type Editor } from "./editor";
 import type { EditorView, ViewUpdate } from "@codemirror/view";
 import type { TableMenuItem } from "./table";
 import { rank } from "./rules";
@@ -53,6 +53,7 @@ const S = {
   sidebarLabel: "name" as "name" | "title",
   sidebarFolders: true,
   footnoteStyle: "inline" as "inline" | "reference",
+  hideSyntax: true,
   updateCheck: true,
 };
 
@@ -2954,6 +2955,13 @@ async function openSettings() {
         startAutosave();
         setSetting("autosave_secs", S.autosaveSecs);
       }), `The second typing stops, the active note autosaves. ${MOD}S saves manually.`),
+    settingRow("Formatting marks", segmented("Formatting marks",
+      [[true, "Hide"], [false, "Show"]], S.hideSyntax, (on) => {
+        S.hideSyntax = on;
+        setHideSyntax(on);
+        for (const p of panes) p.editor.refreshSyntax();
+        setSetting("hide_syntax", on);
+      }), "Hide keeps **, #, > and the like out of sight except where the cursor is, and moves comments into the margin."),
     settingRow("Footnotes", segmented("Footnotes",
       [["inline", "Inline ^[ ]"], ["reference", "Reference [^1]"]], S.footnoteStyle, (v) => {
         S.footnoteStyle = v as "inline" | "reference";
@@ -3055,6 +3063,8 @@ export async function start() {
   S.sidebarLabel = cfg.sidebar_label === "title" ? "title" : "name";
   S.sidebarFolders = cfg.sidebar_folders !== false;
   S.footnoteStyle = cfg.footnote_style === "reference" ? "reference" : "inline";
+  S.hideSyntax = cfg.hide_syntax !== false;
+  setHideSyntax(S.hideSyntax);
   S.updateCheck = cfg.update_check !== false;
   applyTheme(cfg.color_scheme);
   S.font = typeof cfg.editor_font === "string" ? cfg.editor_font : "";

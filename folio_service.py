@@ -75,6 +75,8 @@ _SETTINGS = {
     "sidebar_label": lambda v: v in ("name", "title"),
     # Both interfaces: ^[inline] footnotes, or [^1] with the note at the end.
     "footnote_style": lambda v: v in core.FOOTNOTE_STYLES,
+    # Desktop: hide **, # and comment marks away from the cursor.
+    "hide_syntax": lambda v: isinstance(v, bool),
     "sidebar_folders": lambda v: isinstance(v, bool),
     # Desktop: whether the app asks GitHub for newer releases.
     "update_check": lambda v: isinstance(v, bool),

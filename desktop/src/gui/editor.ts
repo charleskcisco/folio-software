@@ -13,9 +13,9 @@ import {
 import { cursorDocEnd, cursorDocStart, defaultKeymap, history, historyKeymap, selectDocEnd, selectDocStart } from "@codemirror/commands";
 import {
   HighlightStyle, syntaxHighlighting, codeFolding, foldable, foldEffect, unfoldEffect,
-  foldedRanges, foldKeymap,
+  foldedRanges, foldKeymap, syntaxTree,
 } from "@codemirror/language";
-import { markdown } from "@codemirror/lang-markdown";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { listContinuation, renumberEdits } from "./rules";
@@ -93,10 +93,85 @@ const footnotePlugin = ViewPlugin.fromClass(class {
   }
 }, { decorations: (v) => v.decorations });
 
+// ── Hiding Markdown's marks ──────────────────────────────────────────────
+// With Settings > Editing > Formatting marks on Hide (the default), the
+// **, *, ~~, ` and heading #s are hidden except in the element the cursor
+// is in, as in Obsidian; a comment moves into the margin. One switch for
+// every pane: setHideSyntax, then refresh each editor.
+
+let hideSyntax = true;
+export function setHideSyntax(on: boolean) { hideSyntax = on; }
+const refreshSyntax = StateEffect.define<null>();
+
+/** Whether the cursor or selection touches from..to, ends included --
+ *  only while the editor has focus, so a note just opened (its cursor at
+ *  the top) shows its title without the #. */
+function touched(view: EditorView, from: number, to: number) {
+  return view.hasFocus && view.state.selection.ranges.some((r) => r.from <= to && r.to >= from);
+}
+
+const INLINE_MARKS: Record<string, string> = {
+  Emphasis: "EmphasisMark", StrongEmphasis: "EmphasisMark",
+  Strikethrough: "StrikethroughMark", InlineCode: "CodeMark",
+};
+
+const syntaxPlugin = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(view: EditorView) { this.decorations = this.build(view); }
+  update(u: ViewUpdate) {
+    if (u.docChanged || u.viewportChanged || u.selectionSet || u.focusChanged ||
+        u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshSyntax)))) {
+      this.decorations = this.build(u.view);
+    }
+  }
+  build(view: EditorView): DecorationSet {
+    if (!hideSyntax) return Decoration.none;
+    const doc = view.state.doc;
+    const hide: [number, number][] = [];
+    for (const { from, to } of view.visibleRanges) {
+      syntaxTree(view.state).iterate({ from, to, enter: (n) => {
+        const mark = INLINE_MARKS[n.name];
+        if (mark) {
+          if (touched(view, n.from, n.to)) return false;
+          for (let c = n.node.firstChild; c; c = c.nextSibling) {
+            if (c.name === mark) hide.push([c.from, c.to]);
+          }
+          return;
+        }
+        if (/^ATXHeading\d$/.test(n.name)) {
+          const line = doc.lineAt(n.from);
+          if (touched(view, line.from, line.to)) return false;
+          for (let c = n.node.firstChild; c; c = c.nextSibling) {
+            if (c.name !== "HeaderMark") continue;
+            // The opening #s take the space after them; closing ones the
+            // space before.
+            if (c.from === n.from) hide.push([c.from, Math.min(c.to + 1, line.to)]);
+            else hide.push([Math.max(c.from - 1, line.from), c.to]);
+          }
+          return false;
+        }
+        if (n.name === "FencedCode" || n.name === "CodeBlock" || n.name === "Table") return false;
+      } });
+    }
+    hide.sort((a, b) => a[0] - b[0]);
+    const b = new RangeSetBuilder<Decoration>();
+    let last = -1;
+    for (const [f, t] of hide) {
+      if (f < last || f >= t) continue;
+      b.add(f, t, hideMark);
+      last = t;
+    }
+    return b.finish();
+  }
+}, { decorations: (v) => v.decorations });
+
 // ── Comments ─────────────────────────────────────────────────────────────
-// <!-- a comment -->, which exports leave out, drawn as one quiet box with
-// its <!-- and --> dimmed. The box is the outermost mark (Prec.highest),
-// so nothing inside it splits it into pieces.
+// <!-- a comment -->, which exports leave out. Where the cursor is, or with
+// formatting marks shown, it is one quiet box with its <!-- and --> dimmed
+// -- the outermost mark (Prec.highest), so nothing splits it. Elsewhere it
+// becomes a note in the right margin, beside its line, like a comment in
+// Word, with a dot in the text where it sits; with no margin to spare, the
+// note stays in the line. Click either to edit it.
 
 const COMMENT = /<!--[\s\S]*?-->/g;
 const commentBox = Decoration.mark({ class: "cm-comment" });
@@ -106,16 +181,54 @@ function commentRanges(doc: string): [number, number][] {
   return [...doc.matchAll(COMMENT)].map((m) => [m.index!, m.index! + m[0].length]);
 }
 
+class MarginComment extends WidgetType {
+  constructor(readonly text: string, readonly open: number) { super(); }
+  eq(o: MarginComment) { return o.text === this.text && o.open === this.open; }
+  toDOM(view: EditorView) {
+    const anchor = document.createElement("span");
+    anchor.className = "cm-mc-anchor";
+    anchor.title = "Comment";
+    const note = document.createElement("span");
+    note.className = "cm-mc";
+    const words = document.createElement("span");
+    words.className = "cm-mc-text";
+    words.textContent = this.text || "Empty comment";
+    note.append(words);
+    if (!this.text) note.classList.add("empty");
+    anchor.append(note);
+    anchor.addEventListener("mousedown", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      let at: number;
+      try { at = view.posAtDOM(anchor); } catch { return; }
+      view.dispatch({ selection: { anchor: at + this.open + 1 } });
+      view.focus();
+    });
+    return anchor;
+  }
+  ignoreEvent() { return true; }
+}
+
 const commentPlugin = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
   constructor(view: EditorView) { this.decorations = this.build(view); }
-  update(u: ViewUpdate) { if (u.docChanged) this.decorations = this.build(u.view); }
+  update(u: ViewUpdate) {
+    if (u.docChanged || u.selectionSet || u.focusChanged ||
+        u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshSyntax)))) {
+      this.decorations = this.build(u.view);
+    }
+  }
   build(view: EditorView): DecorationSet {
     const doc = view.state.doc.toString();
     const b = new RangeSetBuilder<Decoration>();
     for (const [from, to] of commentRanges(doc)) {
-      const open = doc.slice(from).match(/^<!--+/)![0].length;
-      const close = doc.slice(from, to).match(/-+->$/)![0].length;
+      const raw = doc.slice(from, to);
+      const open = raw.match(/^<!--+/)![0].length;
+      const close = raw.match(/-+->$/)![0].length;
+      if (hideSyntax && !raw.includes("\n") && !touched(view, from, to)) {
+        const text = open + close <= raw.length ? raw.slice(open, raw.length - close).trim() : "";
+        b.add(from, to, Decoration.replace({ widget: new MarginComment(text, open) }));
+        continue;
+      }
       b.add(from, to, commentBox);
       if (open + close <= to - from) {
         b.add(from, from + open, commentDelim);
@@ -125,6 +238,29 @@ const commentPlugin = ViewPlugin.fromClass(class {
     return b.finish();
   }
 }, { decorations: (v) => v.decorations });
+
+// Whether there is room right of the writing column for margin comments,
+// and how wide they may be: the space between the column and the pane's
+// edge, less a gap either side.
+const marginRoom = ViewPlugin.fromClass(class {
+  constructor(readonly view: EditorView) { this.measure(); }
+  update(u: ViewUpdate) { if (u.geometryChanged) this.measure(); }
+  measure() {
+    this.view.requestMeasure({
+      read: (view) => {
+        const pane = view.dom.closest(".doc") as HTMLElement | null;
+        if (!pane) return 0;
+        const right = pane.getBoundingClientRect().right - parseFloat(getComputedStyle(pane).paddingRight || "0");
+        return right - view.contentDOM.getBoundingClientRect().right;
+      },
+      write: (room, view) => {
+        const w = Math.min(260, room - 28);
+        view.dom.classList.toggle("cm-margin-room", w >= 150);
+        view.dom.style.setProperty("--mc-w", `${Math.max(w, 0)}px`);
+      },
+    });
+  }
+});
 
 // ── Spelling underlines ─────────────────────────────────────────────────
 
@@ -441,6 +577,8 @@ export type Editor = {
   newState(text: string): EditorState;
   /** Insert an empty table at the cursor. */
   insertTable(): void;
+  /** Redraw after setHideSyntax. */
+  refreshSyntax(): void;
   /** Bold or italic in a table cell being edited; false if none is. */
   formatInCell(kind: "bold" | "italic"): boolean;
 };
@@ -459,14 +597,17 @@ export function createEditor(parent: HTMLElement, opts: {
     highlightActiveLine(),
     highlightSelectionMatches(),
     EditorView.lineWrapping,
-    markdown(),
+    // GitHub's flavor, for ~~strikethrough~~, which pandoc reads too.
+    markdown({ base: markdownLanguage }),
     tables(opts.onTableMenu),
     renumberLists,
     syntaxHighlighting(markdownStyle),
     misspelledWords,
     spellingPlugin,
     footnotePlugin,
+    syntaxPlugin,
     Prec.highest(commentPlugin),
+    marginRoom,
     listPlugin,
     folding,
     headingFoldPlugin,
@@ -535,6 +676,7 @@ export function createEditor(parent: HTMLElement, opts: {
     restoreState: (state) => view.setState(state),
     newState: (text) => EditorState.create({ doc: text, extensions: extensions() }),
     insertTable: () => insertTable(view),
+    refreshSyntax: () => view.dispatch({ effects: refreshSyntax.of(null) }),
     formatInCell,
   };
   return ed;
