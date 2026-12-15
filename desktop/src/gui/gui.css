@@ -399,10 +399,17 @@ body.sliding .doc { overflow-x: hidden; }
 .status .count:hover { color: var(--fg); background: var(--sel); }
 .status .count.off { font-style: italic; }
 
-/* Side panels */
-.panel { flex: 0 0 300px; overflow: auto; border-left: 1px solid var(--line); padding: 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; }
-.panel-head { display: flex; align-items: center; gap: 8px; }
-.panel-title { flex: 1; font-weight: 600; }
+/* Tool tabs: export preview, spelling, version history. Each fills its
+   pane as a note does, its page a column of its own. */
+.tool-host { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.tool-host[hidden] { display: none; }
+.tool-view:focus { outline: none; }
+.tool-page { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
+.tool-page.wide { max-width: 760px; }
+.tool-head { display: flex; align-items: baseline; gap: 10px; padding-bottom: 6px; }
+.tool-title { flex: 1; font-weight: 600; }
+.tab-icon { display: inline-flex; flex: none; color: var(--muted); margin-right: -2px; }
+.tab.on .tab-icon { color: var(--accent); }
 .outline-row, .version {
   display: flex; justify-content: space-between; gap: 8px; text-align: left; border: 0; border-radius: 6px;
   padding: 7px 8px; background: transparent;
@@ -605,9 +612,8 @@ body.gui { background: var(--side); }
 .toolbar, .panes.split .pane-head { border-bottom: 0; }
 .status { border-top: 0; }
 .body-row { gap: 6px; padding-right: 6px; }
-.pane > .doc-panel, .body-row > .empty, .body-row > .panel {
+.pane > .doc-panel, .body-row > .empty {
   background: var(--bg); border-radius: 10px; }
-.body-row > .panel { border-left: 0; }
 .pane-divider { width: 6px; background: transparent; }
 .panes.column .pane-divider { width: auto; height: 6px; }
 .pane-divider:hover, body.resizing-panes .pane-divider {
@@ -618,8 +624,8 @@ body.gui { background: var(--side); }
 .tab:hover:not(.on) { background: color-mix(in srgb, var(--bg) 55%, transparent); }
 /* Green and amber: the frame and the page are almost the same near-black,
    so there the panels also take a faint outline. */
-[data-theme="green"] .pane > .doc-panel, [data-theme="green"] .body-row > .empty, [data-theme="green"] .body-row > .panel,
-[data-theme="amber"] .pane > .doc-panel, [data-theme="amber"] .body-row > .empty, [data-theme="amber"] .body-row > .panel {
+[data-theme="green"] .pane > .doc-panel, [data-theme="green"] .body-row > .empty,
+[data-theme="amber"] .pane > .doc-panel, [data-theme="amber"] .body-row > .empty {
   box-shadow: inset 0 0 0 1px var(--line); }
 /* The foot buttons' labels fade as the sidebar folds, like the list. */
 body.no-sidebar .foot-btn .label { opacity: 0; }
@@ -754,8 +760,7 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 .status .count .count-parts { display: inline-flex; gap: 14px; }
 .status .count .count-key { opacity: 0.6; }
 
-/* Preview export: a wider panel of paper pages. */
-.panel.wide { flex: 0 0 min(560px, 44%); }
+/* Preview export: paper pages. */
 .preview-pages { display: flex; flex-direction: column; gap: 14px; padding: 4px 2px 20px; }
 .preview-page {
   display: block; width: 100%; height: auto; background: #fff; border-radius: 2px;
@@ -772,41 +777,6 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
   padding: 2px 8px; border: 1px dashed var(--line); border-radius: 5px;
 }
 .editor .cm-image:not(.block) img { max-height: 160px; }
-
-/* The export preview's resize handle: no width of its own in the row (it
-   takes back one gap), an 8px grip straddling the gap. */
-.panel-resizer { flex: none; width: 0; margin-left: -6px; position: relative; z-index: 5; }
-.panel-resizer[hidden] { display: none; }
-.panel-resizer::after {
-  content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 8px;
-  cursor: col-resize; touch-action: none;
-}
-.panel-resizer:hover::after, body.resizing .panel-resizer::after {
-  background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
-}
-
-/* A side panel's title row (and its ×) stays at the top as the panel
-   scrolls, the list or pages sliding under it and fading as they go.
-   Flush to the panel's edge, so nothing shows through above it. */
-.panel > .panel-head {
-  position: sticky; top: -16px; z-index: 3;
-  margin: -16px -16px 0; padding: 16px 16px 8px;
-  background: var(--bg);
-  /* Paint a little above itself too: at 90% zoom, or mid-scroll in
-     WebKit, the header can land a fraction of a pixel below the panel's
-     edge, and a white page would show through that sliver. The panel
-     clips what lies past its edge. */
-  box-shadow: 0 -6px 0 var(--bg);
-}
-/* Green and amber outline their panels; the header covers that edge, so
-   it draws the outline's top and sides itself. */
-[data-theme="green"] .panel > .panel-head, [data-theme="amber"] .panel > .panel-head {
-  box-shadow: 0 -6px 0 var(--bg), inset 0 1px 0 var(--line), inset 1px 0 0 var(--line), inset -1px 0 0 var(--line);
-}
-.panel > .panel-head::after {
-  content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 14px;
-  background: linear-gradient(var(--bg), transparent); pointer-events: none;
-}
 
 /* As in a native app, the window's own labels and buttons can't be
    selected -- a double-click on the title bar (to zoom the window) used

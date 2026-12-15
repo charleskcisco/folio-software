@@ -32,7 +32,6 @@ const S = {
   allNotes: [] as Note[],                 // every note, whatever the search
   query: "",
   view: "empty" as "empty" | "editor",
-  panel: "" as "" | "history" | "spell" | "preview",
   detailsOpen: false,
   detailsMode: "form" as "form" | "yaml",
   autosaveSecs: 30,
@@ -74,9 +73,22 @@ let doc: Doc | null = null;     // the active tab's note
 // aside, so only the shown one can have unsaved typing.
 // back/fwd: the notes this tab showed before and after the one it shows,
 // as in a browser tab (most recent last in back, next first in fwd).
-type Tab = { doc: Doc; state: EditorState | null; scroll: number; back?: string[]; fwd?: string[] };
+// A tab holds a note -- or, a "tool" tab, the export preview, spelling or
+// version history of one. A tool tab borrows a tab's place and looks but
+// never holds a note itself: opening a note while it's in front opens a
+// new tab beside it. Its state is always null (there's no editor in it).
+type ToolKind = "preview" | "spell" | "history";
+const TOOL_NAME: Record<ToolKind, string> = { preview: "Export preview", spell: "Spelling", history: "Version history" };
+const TOOL_SHORT: Record<ToolKind, string> = { preview: "Preview", spell: "Spelling", history: "History" };
+const TOOL_ICON: Record<ToolKind, "file" | "check" | "clock"> = { preview: "file", spell: "check", history: "clock" };
+const TOOL_MARK = "\u0000";        // a remembered tool tab: "\0kind\0path"
+type PreviewState = { shown: string | null; busy: boolean; timer: number; urls: string[] };
+type Tab = {
+  doc: Doc; state: EditorState | null; scroll: number; back?: string[]; fwd?: string[];
+  tool?: ToolKind; view?: HTMLElement; sel?: number; pv?: PreviewState; spellTimer?: number;
+};
 type Pane = {
-  root: HTMLElement; head: HTMLElement; $tabs: HTMLElement;
+  root: HTMLElement; head: HTMLElement; $tabs: HTMLElement; $tool: HTMLElement;
   $editorWrap: HTMLElement; $details: HTMLElement; editor: Editor;
   tabs: Tab[]; active: number;
 };
@@ -132,6 +144,7 @@ const ICON = {
   chevron: '<path d="M9 6l6 6-6 6"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   check: '<path d="M5 12l5 5L20 7"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
   terminal: '<path d="M5 7l5 5-5 5M12 18h7"/>',
   compose: '<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/>',
@@ -229,7 +242,7 @@ function shortDate(epochSecs: number): string {
 let $list: HTMLElement, $search: HTMLInputElement, $crumb: HTMLElement, $main: HTMLElement,
   $panes: HTMLElement, $divider: HTMLElement, $tabSlot: HTMLElement,
   $toolbar: HTMLElement, $toolbarEnd: HTMLElement, $settingsBtn: HTMLElement,
-  $panel: HTMLElement, $status: HTMLElement, $banner: HTMLElement,
+  $status: HTMLElement, $banner: HTMLElement,
   $findBar: HTMLElement;
 
 function buildLayout() {
@@ -285,7 +298,6 @@ function buildLayout() {
   $panes = el("div", { class: "panes" }, cur.root);
   $divider = paneDivider();
   $tabSlot.append(cur.$tabs);
-  $panel = el("aside", { class: "panel", hidden: true });
   // With no note open: the two ways in, each with its key.
   const pill = (ic: keyof typeof ICON, label: string, key: string, run: () => void) =>
     el("button", { class: "empty-pill", onClick: run }, icon(ic, 18),
@@ -295,7 +307,7 @@ function buildLayout() {
     pill("search", "Open a note", "Mod+O", () => quickOpen("here")));
   $status = el("footer", { class: "status" });
   $main = el("main", { class: "main" }, toolbar, $banner, $findBar,
-    el("div", { class: "body-row" }, $panes, empty, previewResizer(), $panel), $status);
+    el("div", { class: "body-row" }, $panes, empty), $status);
   document.body.append(sidebar, $main, brand,
     el("div", { id: "overlay", hidden: true }),
     el("div", { id: "toast", role: "status", hidden: true }));
@@ -377,8 +389,6 @@ function setView(view: typeof S.view) {
   S.view = view;
   $panes.hidden = view !== "editor";
   ($main.querySelector(".empty") as HTMLElement).hidden = view !== "empty";
-  $panel.hidden = view !== "editor" || !S.panel;
-  syncPanelWidth();
   placeChrome();
   renderStatus();
   renderCrumb();
@@ -553,26 +563,56 @@ function makePane(): Pane {
   const head = el("div", { class: "pane-head", "data-tauri-drag-region": "" });
   // The panel (its colour and rounded corners) wraps the scrolling doc, so
   // the doc's edges can fade without fading the panel's own.
-  const root = el("section", { class: "pane" }, head, el("div", { class: "doc-panel" }, $editorWrap));
-  const p: Pane = { root, head, $tabs, $editorWrap, $details, editor, tabs: [], active: -1 };
+  const $tool = el("div", { class: "tool-host", hidden: true });
+  const root = el("section", { class: "pane" }, head, el("div", { class: "doc-panel" }, $editorWrap, $tool));
+  const p: Pane = { root, head, $tabs, $tool, $editorWrap, $details, editor, tabs: [], active: -1 };
   // Clicking or tabbing into a pane makes it the one commands act on --
   // but not a click on the bare tab bar, which only drags the window.
   root.addEventListener("pointerdown", (e) => {
-    if ((e.target as HTMLElement).hasAttribute?.("data-tauri-drag-region")) return;
+    const target = e.target as HTMLElement;
+    if (target.hasAttribute?.("data-tauri-drag-region")) return;
+    // The window's own buttons (Commands, Arrange) ride in a pane's head
+    // while split; they act on the pane already in focus.
+    if ($toolbarEnd?.contains(target)) return;
     focusPane(p);
   }, true);
-  root.addEventListener("focusin", () => focusPane(p));
+  root.addEventListener("focusin", (e) => { if (!$toolbarEnd?.contains(e.target as Node)) focusPane(p); });
   return p;
 }
 
 const shownTab = (p: Pane): Tab | null => (p.active >= 0 ? p.tabs[p.active] : null);
-const shownDoc = (p: Pane): Doc | null => shownTab(p)?.doc ?? null;
+/** The note a pane shows -- none while a tool tab is in front. */
+const shownDoc = (p: Pane): Doc | null => { const t = shownTab(p); return t && !t.tool ? t.doc : null; };
 const paneOf = (t: Tab): Pane | undefined => panes.find((q) => q.tabs.includes(t));
 const otherPane = (p: Pane): Pane | undefined => panes.find((q) => q !== p);
-/** Every tab holding a note, in any pane. */
+/** Every tab holding a note, in any pane (tool tabs about it aren't). */
 function holders(d: Doc | string): Tab[] {
-  return panes.flatMap((q) => q.tabs.filter((t) => (typeof d === "string" ? t.doc.path === d : t.doc === d)));
+  return panes.flatMap((q) => q.tabs.filter((t) => !t.tool
+    && (typeof d === "string" ? t.doc.path === d : t.doc === d)));
 }
+/** Tool tabs, every one or those about the note at path. */
+function toolTabs(path?: string): Tab[] {
+  return panes.flatMap((q) => q.tabs.filter((t) => t.tool && (path === undefined || t.doc.path === path)));
+}
+/** The same tab's content: one note, or one tool for one note. */
+function sameTab(a: Tab, b: Tab): boolean {
+  return a.tool ? b.tool === a.tool && b.doc.path === a.doc.path : !b.tool && b.doc === a.doc;
+}
+/** The note a tool tab is about, as it is now: the open copy if any. */
+function toolDoc(t: Tab): Doc {
+  const h = holders(t.doc.path)[0];
+  if (h) t.doc = h.doc;
+  return t.doc;
+}
+/** A note's whole text: as it stands in an open tab, else as saved. */
+function noteText(d: Doc): string {
+  const h = holders(d.path)[0];
+  return h ? tabText(h) : d.saved;
+}
+const isShown = (t: Tab): boolean => {
+  const p = paneOf(t);
+  return !!p && shownTab(p) === t && S.view === "editor";
+};
 
 /** Make p the pane commands act on. Redraws nothing in the pane itself,
  *  so a click that brought it into focus still lands. */
@@ -588,7 +628,6 @@ function paneFocused() {
   $findBar.hidden = true;
   if (doc) renderDetails(false);
   renderBanner(); renderList(); renderStatus(); updateCounts();
-  if (S.panel && S.view === "editor") renderPanel();
   rememberTabs();
 }
 
@@ -624,8 +663,9 @@ function layoutPanes() {
 async function splitView(dir: "row" | "column") {
   splitDir = dir;
   if (panes.length > 1) { layoutPanes(); return; }
-  const note = doc?.path;
-  if (!note || S.view !== "editor") { toast("Open a note first."); return; }
+  const front = shownTab(cur);
+  if (!front || S.view !== "editor" || (front.tool && cur.tabs.length < 2)) { toast("Open a note first."); return; }
+  const note = front.doc.path;
   const from = cur;
   const p = makePane();
   panes.push(p);
@@ -644,7 +684,7 @@ async function unsplit() {
   const keep = cur, gone = otherPane(cur)!;
   if (gone.active >= 0) stashTab(gone);
   for (const t of gone.tabs) {
-    if (keep.tabs.some((k) => k.doc === t.doc)) continue;     // open here already
+    if (keep.tabs.some((k) => sameTab(k, t))) { dropTool(t); continue; }     // open here already
     keep.tabs.push(t);
   }
   gone.tabs = [];
@@ -673,7 +713,8 @@ function focusOtherPane() {
   const o = otherPane(cur);
   if (!o) return;
   focusPane(o);
-  o.editor.focus();
+  const t = shownTab(o);
+  if (t?.tool) t.view?.focus(); else o.editor.focus();
 }
 
 /** Move tab i of `from` to pane `to`. A note already open there is
@@ -685,8 +726,9 @@ async function moveTab(from: Pane, i: number, to: Pane) {
   if (wasShown) stashTab(from);
   from.tabs.splice(i, 1);
   if (to.active >= 0) stashTab(to);
-  const there = to.tabs.findIndex((x) => x.doc === t.doc);
+  const there = to.tabs.findIndex((x) => sameTab(x, t));
   if (there < 0) to.tabs.splice(to.active + 1, 0, t);
+  else if (t.tool) dropTool(t);
   if (!from.tabs.length) {
     from.active = -1;
     if (panes.length > 1) removePaneQuietly(from);
@@ -815,6 +857,7 @@ function tabText(t: Tab): string {
 /** Put a pane's shown tab's editor state aside. */
 function stashTab(p: Pane) {
   const t = shownTab(p);
+  if (t?.tool) { if (t.view) t.scroll = t.view.scrollTop; return; }
   if (!t || t.state !== null) return;
   t.state = p.editor.saveState();
   t.scroll = p.$editorWrap.scrollTop;
@@ -825,6 +868,9 @@ function stashActive() { stashTab(cur); }
 function showInPane(p: Pane, i: number) {
   p.active = i;
   const t = p.tabs[i];
+  if (t.tool) { showTool(p, t); if (p === cur) syncDoc(); return; }
+  p.$tool.hidden = true;
+  p.$editorWrap.hidden = false;
   if (t.state !== null) { p.editor.restoreState(t.state); t.state = null; }
   p.$editorWrap.scrollTop = t.scroll;
   if (p === cur) syncDoc();
@@ -835,15 +881,14 @@ function display(i: number) {
   showInPane(cur, i);
   const t = cur.tabs[i];
   setView("editor");
-  cur.$editorWrap.scrollTop = t.scroll;
+  if (!t.tool) cur.$editorWrap.scrollTop = t.scroll;
   renderDetails();
   renderBanner();
   renderList();
   renderTabs();
   revealInFolders(t.doc.name);
-  cur.editor.focus();
+  if (t.tool) t.view?.focus({ preventScroll: true }); else cur.editor.focus();
   scheduleSpelling(0);
-  if (S.panel) renderPanel();
   updateCounts();
   rememberTabs();
 }
@@ -863,8 +908,9 @@ async function switchTab(i: number) {
  *  twice; one open in the other pane shares its text. */
 async function openNote(path: string, where: "here" | "tab" = "here",
                         hist?: { back: string[]; fwd: string[] }) {
-  const open = cur.tabs.findIndex((t) => t.doc.path === path);
+  const open = cur.tabs.findIndex((t) => !t.tool && t.doc.path === path);
   if (open >= 0) { await switchTab(open); return; }
+  if (shownTab(cur)?.tool) where = "tab";       // a tool tab never takes a note
   try {
     const other = holders(path)[0];
     let d: Doc, body: string;
@@ -925,7 +971,7 @@ async function releaseDoc(d: Doc, text: string, last = true): Promise<boolean> {
  *  to instead, leaving this tab's history as it was. */
 async function tabHistory(dir: -1 | 1) {
   const t = cur.tabs[cur.active];
-  if (!t || S.view !== "editor") return;
+  if (!t || t.tool || S.view !== "editor") return;
   const exists = (p: string) => S.allNotes.some((n) => n.path === p);
   const back = (t.back ?? []).filter(exists), fwd = (t.fwd ?? []).filter(exists);
   const path = dir < 0 ? back.pop() : fwd.shift();
@@ -941,7 +987,8 @@ async function tabHistory(dir: -1 | 1) {
 async function closeTab(i: number, p: Pane = cur): Promise<boolean> {
   const t = p.tabs[i];
   if (!t) return true;
-  if (!(await releaseDoc(t.doc, tabText(t), holders(t.doc).length === 1))) return false;
+  if (t.tool) dropTool(t);
+  else if (!(await releaseDoc(t.doc, tabText(t), holders(t.doc).length === 1))) return false;
   const wasShown = i === p.active;
   p.tabs.splice(i, 1);
   if (!p.tabs.length) {
@@ -1034,12 +1081,14 @@ function renderPaneTabs(p: Pane) {
     const close = el("span", { class: "tab-close", role: "button", "aria-label": `Close ${t.doc.name}`,
       title: `Close (${MOD}W)` }, icon("close", 12));
     close.addEventListener("click", (e) => { e.stopPropagation(); focusPane(p); closeTab(i, p); });
-    const tab = el("button", { class: "tab" + (on ? " on" : ""), title: t.doc.name,
+    const tab = el("button", { class: "tab" + (on ? " on" : "") + (t.tool ? " tool-tab" : ""),
+      title: t.tool ? `${TOOL_NAME[t.tool]} of ${t.doc.name}` : t.doc.name,
       "aria-pressed": on ? "true" : "false",
       onClick: () => { if (Date.now() - dragEnded < 300) return; focusPane(p); switchTab(i); },
       onAuxclick: (e: MouseEvent) => { if (e.button === 1) { e.preventDefault(); closeTab(i, p); } },
       onContextmenu: (e: MouseEvent) => tabMenu(p, i, e),
-    }, el("span", { class: "tab-name", text: tabLabel(t) }), close);
+    }, t.tool ? el("span", { class: "tab-icon" }, icon(TOOL_ICON[t.tool], 12)) : null,
+      el("span", { class: "tab-name", text: tabTitle(t) }), close);
     tab.addEventListener("pointerdown", (e: PointerEvent) => dragTab(p, i, tab, e));
     $t.append(tab);
   });
@@ -1052,22 +1101,28 @@ function tabLabel(t: Tab): string {
   const n = S.allNotes.find((x) => x.path === t.doc.path);
   return (S.sidebarLabel === "title" && n?.title) || t.doc.name.split("/").pop()!;
 }
+/** What a tab says: the note's name, or for a tool tab "Preview · essay". */
+function tabTitle(t: Tab): string {
+  return t.tool ? `${TOOL_SHORT[t.tool]} · ${tabLabel(t)}` : tabLabel(t);
+}
 
 /** Right-click on a tab. */
 async function tabMenu(p: Pane, i: number, e: MouseEvent) {
   e.preventDefault();
   focusPane(p);
   if (i !== p.active) await switchTab(i);
-  const path = p.tabs[i]?.doc.path;
-  if (!path) return;
+  const t = p.tabs[i];
+  if (!t) return;
+  const path = t.doc.path, at = () => p.tabs.indexOf(t);
   const split = panes.length > 1;
   await popupMenu([
-    { label: "Split Right", run: () => splitView("row") },
-    { label: "Split Down", run: () => splitView("column") },
-    ...(split ? [{ label: "Move to Other Side", run: () => moveTab(p, p.tabs.findIndex((t) => t.doc.path === path), otherPane(p)!) }] : []),
+    ...(!t.tool || p.tabs.length > 1 ? [
+      { label: "Split Right", run: () => splitView("row") },
+      { label: "Split Down", run: () => splitView("column") }] : []),
+    ...(split ? [{ label: "Move to Other Side", run: () => moveTab(p, at(), otherPane(p)!) }] : []),
     "-",
-    ...("__TAURI_INTERNALS__" in window ? [{ label: "Open in New Window", run: () => newWindow(path) }] : []),
-    { label: "Close Tab", run: () => closeTab(p.tabs.findIndex((t) => t.doc.path === path), p) },
+    ...("__TAURI_INTERNALS__" in window && !t.tool ? [{ label: "Open in New Window", run: () => newWindow(path) }] : []),
+    { label: "Close Tab", run: () => closeTab(at(), p) },
   ], e);
 }
 
@@ -1107,7 +1162,7 @@ function dragTab(from: Pane, i: number, tab: HTMLElement, down: PointerEvent) {
   const move = (e: PointerEvent) => {
     if (!ghost) {
       if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 6) return;
-      ghost = el("div", { class: "tab-ghost", text: tabLabel(t) });
+      ghost = el("div", { class: "tab-ghost", text: tabTitle(t) });
       document.body.append(ghost);
       document.body.classList.add("dragging-tab");
     }
@@ -1135,7 +1190,7 @@ function dragTab(from: Pane, i: number, tab: HTMLElement, down: PointerEvent) {
     if (d.edge === "left" || d.edge === "top") panes.unshift(p); else panes.push(p);
     $panes.prepend(panes[0].root);
     layoutPanes();
-    if (from.tabs.length > 1) { await moveTab(from, at, p); return; }
+    if (from.tabs.length > 1 || t.tool) { await moveTab(from, at, p); return; }
     // Its only tab: the note shows on both sides.
     cur = p;
     await openNote(t.doc.path, "tab");
@@ -1223,7 +1278,8 @@ function showMarkdownRef() {
 // reopens them next time.
 function rememberTabs() {
   localStorage.setItem(`folio.tabs.${windowLabel}`, JSON.stringify({
-    panes: panes.map((p) => ({ paths: p.tabs.map((t) => t.doc.path), active: p.active })),
+    panes: panes.map((p) => ({ paths: p.tabs.map((t) => (t.tool ? `${TOOL_MARK}${t.tool}${TOOL_MARK}${t.doc.path}` : t.doc.path)),
+      active: p.active })),
     focused: Math.max(0, panes.indexOf(cur)), dir: splitDir, ratio: splitRatio,
   }));
 }
@@ -1239,9 +1295,23 @@ async function restoreTabs() {
   const loaded: { pane: Pane; active: number }[] = [];
   for (const sp of list) {
     const p = loaded.length === 0 ? panes[0] : makePane();
-    const paths = (sp.paths ?? []).filter((x) => S.allNotes.some((n) => n.path === x));
-    for (const path of paths) {
+    for (const saved of sp.paths ?? []) {
+      // A tool tab is saved as "\0kind\0path".
+      const [, kind, toolPath] = saved.startsWith(TOOL_MARK) ? saved.split(TOOL_MARK) : [];
+      const tool = (["preview", "spell", "history"] as const).find((k) => k === kind);
+      const path = tool ? toolPath : saved;
+      if (!S.allNotes.some((n) => n.path === path)) continue;
       try {
+        if (tool) {
+          const open = holders(path)[0];
+          const d = open ? open.doc : await (async () => {
+            const r = await svc.call<{ text: string; mtime_ns: string }>("notes.read", { path });
+            return { path, name: noteName(path), fm: split(r.text).fm, mtime: r.mtime_ns, saved: r.text,
+              conflict: false, saving: false };
+          })();
+          p.tabs.push({ doc: d, state: null, scroll: 0, tool });
+          continue;
+        }
         const other = holders(path)[0];
         if (other) {
           p.tabs.push({ doc: other.doc, state: p.editor.newState(split(tabText(other)).body), scroll: 0 });
@@ -1327,11 +1397,11 @@ function onEdit(view?: EditorView, u?: ViewUpdate) {
   clearTimeout(countTimer);
   countTimer = window.setTimeout(updateCounts, 400);
   scheduleSpelling();
-  schedulePreview();
+  if (doc) refreshTools(doc.path);
 }
 
 // Spelling is checked by the core's aspell when typing pauses, and the
-// misspelled words underlined; the Spelling panel offers the fixes.
+// misspelled words underlined; the Spelling tab offers the fixes.
 let spellTimer = 0;
 let spellingOff = false;
 function scheduleSpelling(delay = 1200) {
@@ -1439,7 +1509,7 @@ async function renderDetails(draw = true) {
  *  as a window reopens. The form's state stays the focused note's. */
 async function drawPaneDetails(p: Pane) {
   const t = shownTab(p);
-  if (!t || p === cur) return;
+  if (!t || t.tool || p === cur) return;
   const r = await svc.call<{ fields: Fields; extra: string[]; citation: typeof detailsCite; notes: string }>(
     "frontmatter.get", { text: tabText(t) }).catch(() => null);
   if (!r || shownTab(p) !== t) return;
@@ -1642,74 +1712,100 @@ function renderCrumb() {
   if (panes.length) renderTabs();
 }
 
-// ── Side panels: outline, history, spelling ──────────────────────────────
+// ── Tool tabs: export preview, spelling, version history ─────────────────
+// Each is a tab about one note: opened from it, it sits on the other side
+// of a split (making one if needed) and follows that note as it changes.
 
-function togglePanel(name: typeof S.panel) {
-  S.panel = S.panel === name ? "" : name;
-  $panel.classList.toggle("wide", S.panel === "preview");
-  if (S.view !== "editor") { syncPanelWidth(); return; }
-  $panel.hidden = !S.panel;
-  syncPanelWidth();
-  if (S.panel) renderPanel();
-}
-
-// The export preview's width: dragged by the handle on its left edge,
-// kept between launches; double-click puts it back.
-let previewWidth = Number(localStorage.getItem("folio.previewWidth")) || 0;
-function syncPanelWidth() {
-  const wide = S.panel === "preview" && !$panel.hidden;
-  const max = Math.max(320, window.innerWidth - 480);
-  $panel.style.flexBasis = wide && previewWidth ? `${Math.min(Math.max(previewWidth, 320), max)}px` : "";
-  const handle = document.querySelector<HTMLElement>(".panel-resizer");
-  if (handle) handle.hidden = !wide;
-}
-window.addEventListener("resize", () => syncPanelWidth());
-function previewResizer(): HTMLElement {
-  const handle = el("div", { class: "panel-resizer", hidden: true, role: "separator",
-    "aria-orientation": "vertical", "aria-label": "Resize the export preview",
-    title: "Drag to resize; double-click to reset" });
-  handle.addEventListener("pointerdown", (e: PointerEvent) => {
-    e.preventDefault();
-    handle.setPointerCapture(e.pointerId);
-    document.body.classList.add("resizing");
-    const right = $panel.getBoundingClientRect().right;
-    const move = (ev: PointerEvent) => {
-      previewWidth = Math.round(right - ev.clientX);
-      syncPanelWidth();
-    };
-    const up = () => {
-      handle.removeEventListener("pointermove", move);
-      document.body.classList.remove("resizing");
-      previewWidth = Math.round($panel.getBoundingClientRect().width);
-      localStorage.setItem("folio.previewWidth", String(previewWidth));
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up, { once: true });
-    handle.addEventListener("lostpointercapture", up, { once: true });
-  });
-  handle.addEventListener("dblclick", () => {
-    previewWidth = 0;
-    localStorage.removeItem("folio.previewWidth");
-    syncPanelWidth();
-  });
-  return handle;
-}
-
-function panelHead(title: string, extra?: Node) {
-  return el("div", { class: "panel-head" }, el("span", { class: "panel-title", text: title }), extra ?? null,
-    el("button", { class: "icon-btn plain", "aria-label": `Close ${title.toLowerCase()}`,
-      onClick: () => togglePanel(S.panel) }, icon("close", 14)));
-}
-
-async function renderPanel() {
-  if (!doc) return;
-  if (S.panel === "preview") { renderPreview(); return; }   // it keeps its own pages
-  $panel.innerHTML = "";
-  if (S.panel === "history") {
-    await renderHistory();
-  } else if (S.panel === "spell") {
-    await renderSpelling();
+/** Open the tool for the note in front -- or bring it up if it's open. */
+async function openTool(kind: ToolKind) {
+  const front = shownTab(cur);
+  if (!front || S.view !== "editor") { toast("Open a note first."); return; }
+  const d = front.tool ? toolDoc(front) : front.doc;
+  const have = toolTabs(d.path).find((t) => t.tool === kind);
+  if (have) {
+    const p = paneOf(have)!;
+    if (shownTab(p) !== have) { stashTab(p); showInPane(p, p.tabs.indexOf(have)); renderTabs(); rememberTabs(); }
+    return;
   }
+  const t: Tab = { doc: d, state: null, scroll: 0, tool: kind };
+  // Beside the note: in the other pane, splitting the window if there's one.
+  let to = front.tool ? cur : otherPane(cur);
+  if (!to) {
+    to = makePane();
+    panes.push(to);
+    layoutPanes();
+  }
+  if (to.active >= 0) stashTab(to);
+  to.tabs.splice(to.active + 1, 0, t);
+  showInPane(to, to.tabs.indexOf(t));
+  if (to === cur) { syncDoc(); paneFocused(); }
+  renderTabs();
+  rememberTabs();
+}
+
+/** A tool tab is going: stop its work and let its pages go. */
+function dropTool(t: Tab) {
+  if (t.pv) { clearTimeout(t.pv.timer); t.pv.urls.forEach((u) => URL.revokeObjectURL(u)); t.pv.urls = []; }
+  clearTimeout(t.spellTimer);
+  t.view?.remove();
+  t.view = undefined;
+}
+
+/** Show a tool tab in its pane, in place of the editor. */
+function showTool(p: Pane, t: Tab) {
+  p.$editorWrap.hidden = true;
+  p.$tool.hidden = false;
+  const fresh = !t.view;
+  if (!t.view) {
+    t.view = el("div", { class: "doc tool-view", tabindex: "-1" },
+      el("div", { class: "tool-page" + (t.tool === "preview" ? " wide" : "") }));
+  }
+  if (p.$tool.firstChild !== t.view) p.$tool.replaceChildren(t.view);
+  requestAnimationFrame(() => { if (t.view) t.view.scrollTop = t.scroll; });
+  if (t.tool === "preview") renderPreview(t);
+  else if (t.tool === "spell") renderSpelling(t);
+  else if (fresh || t.tool === "history") renderHistory(t);
+}
+
+/** The note changed: bring its tools that are on show up to date. */
+function refreshTools(path: string) {
+  for (const t of toolTabs(path)) {
+    if (!isShown(t)) continue;
+    if (t.tool === "preview") schedulePreview(t);
+    else if (t.tool === "spell") {
+      clearTimeout(t.spellTimer);
+      t.spellTimer = window.setTimeout(() => renderSpelling(t), 1200);
+    }
+  }
+}
+
+/** Bring the note a tool tab is about to the front -- opening it on the
+ *  other side if it isn't open -- and give back its pane's editor. */
+async function noteEditor(t: Tab): Promise<Editor | null> {
+  const d = toolDoc(t);
+  let h = holders(d.path)[0];
+  if (!h) {
+    const tp = paneOf(t);
+    const side = (tp && otherPane(tp)) ?? tp;
+    if (!side) return null;
+    focusPane(side);
+    await openNote(d.path, "tab");
+    h = holders(d.path)[0];
+    if (!h) return null;
+  }
+  const p = paneOf(h)!;
+  focusPane(p);
+  if (shownTab(p) !== h) await switchTab(p.tabs.indexOf(h));
+  return p.editor;
+}
+
+/** A tool's page: its heading row (what it shows, and a note on it), then
+ *  its content. */
+function toolPage(t: Tab, extra?: Node): HTMLElement {
+  const page = t.view!.firstElementChild as HTMLElement;
+  page.replaceChildren(el("div", { class: "tool-head" },
+    el("span", { class: "tool-title", text: TOOL_NAME[t.tool!] }), extra ?? null));
+  return page;
 }
 
 // ── Preview export ────────────────────────────────────────────────────────
@@ -1717,46 +1813,35 @@ async function renderPanel() {
 // and all -- redrawn a moment after typing stops. Pages are typst's SVGs,
 // each in an <img> so their ids can't collide.
 
-let previewShown: { path: string; text: string } | null = null;
-let previewTimer = 0, previewBusy = false;
-let previewURLs: string[] = [];
-
-function renderPreview() {
-  if (!doc) return;
-  // Already showing this note: just bring it up to date, keeping the pages
-  // (and the scroll) rather than flashing an empty panel.
-  if ($panel.querySelector(".preview-pages") && previewShown?.path === doc.path) {
-    schedulePreview(0);
-    return;
-  }
-  previewShown = null;
-  $panel.innerHTML = "";
-  $panel.append(panelHead("Preview export",
-    el("span", { class: "muted small preview-state", text: "Laying out…" })),
-    el("div", { class: "preview-pages" }));
-  schedulePreview(0);
+function renderPreview(t: Tab) {
+  // Already drawn: just bring it up to date, keeping the pages (and the
+  // scroll) rather than flashing an empty page.
+  if (t.view!.querySelector(".preview-pages")) { schedulePreview(t, 0); return; }
+  const page = toolPage(t, el("span", { class: "muted small preview-state", text: "Laying out…" }));
+  page.append(el("div", { class: "preview-pages" }));
+  if (t.pv) t.pv.shown = null;
+  schedulePreview(t, 0);
 }
 
-function schedulePreview(delay = 1200) {
-  if (S.panel !== "preview") return;
-  clearTimeout(previewTimer);
-  previewTimer = window.setTimeout(async () => {
-    if (!doc || S.panel !== "preview" || S.view !== "editor") return;
-    const path = doc.path, text = currentText();
-    if (previewShown && previewShown.path === path && previewShown.text === text) return;
-    if (previewBusy) { schedulePreview(600); return; }
-    previewBusy = true;
-    const state = $panel.querySelector<HTMLElement>(".preview-state");
+function schedulePreview(t: Tab, delay = 1200) {
+  const pv = (t.pv ??= { shown: null, busy: false, timer: 0, urls: [] });
+  clearTimeout(pv.timer);
+  pv.timer = window.setTimeout(async () => {
+    if (!isShown(t) || !t.view) return;
+    const d = toolDoc(t), path = d.path, text = noteText(d);
+    if (pv.shown === text) return;
+    if (pv.busy) { schedulePreview(t, 600); return; }
+    pv.busy = true;
+    const state = t.view.querySelector<HTMLElement>(".preview-state");
     try {
       const r = await svc.call<{ pages: string[] | null }>("preview", { path, text });
-      if (!doc || doc.path !== path || S.panel !== "preview") return;
-      const box = $panel.querySelector<HTMLElement>(".preview-pages");
+      const box = t.view?.querySelector<HTMLElement>(".preview-pages");
       if (!box) return;
       if (!r.pages) {
         if (state) state.textContent = "Can’t lay this note out";
         return;
       }
-      // Swap the pages in place, so the panel keeps its scroll.
+      // Swap the pages in place, so the view keeps its scroll.
       const urls = r.pages.map((svg) => URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" })));
       const imgs = [...box.querySelectorAll("img")];
       urls.forEach((u, i) => {
@@ -1764,15 +1849,15 @@ function schedulePreview(delay = 1200) {
         else box.append(el("img", { class: "preview-page", src: u, alt: `Page ${i + 1}` }));
       });
       imgs.slice(urls.length).forEach((img) => img.remove());
-      const old = previewURLs;
-      previewURLs = urls;
+      const old = pv.urls;
+      pv.urls = urls;
       setTimeout(() => old.forEach((u) => URL.revokeObjectURL(u)), 1000);
       if (state) state.textContent = `${urls.length} page${urls.length === 1 ? "" : "s"}`;
-      previewShown = { path, text };
+      pv.shown = text;
     } catch {
       if (state) state.textContent = "Can’t lay this note out";
     } finally {
-      previewBusy = false;
+      pv.busy = false;
     }
   }, delay);
 }
@@ -1782,40 +1867,46 @@ function goToLine(line: number) {
 }
 
 type Version = { version: string; when: string; label: string; words: number; same_as_text: boolean };
-let historySel = 0;
 
-async function renderHistory() {
-  if (!doc) return;
-  const text = currentText();
-  const versions = await svc.call<Version[]>("history.list", { path: doc.path, text });
-  $panel.innerHTML = "";
-  $panel.append(panelHead("Version history", el("span", { class: "muted small", text: "Kept on this computer" })));
-  const nowWords = words;   // the status bar's count, from the core
-  const rows = [{ label: "Now, in the editor", words: nowWords, version: "", same_as_text: true } as Version, ...versions];
-  historySel = Math.min(historySel, rows.length - 1);
+async function renderHistory(t: Tab) {
+  const d = toolDoc(t);
+  const text = noteText(d);
+  const open = holders(d.path).length > 0;
+  const [versions, counts] = await Promise.all([
+    svc.call<Version[]>("history.list", { path: d.path, text }),
+    svc.call<{ words: number }>("counts", { text: split(text).body }).catch(() => ({ words: 0 })),
+  ]);
+  if (!t.view) return;
+  const keep = t.view.scrollTop;
+  const page = toolPage(t, el("span", { class: "muted small", text: "Kept on this computer" }));
+  const nowWords = counts.words;
+  const rows = [{ label: open ? "Now, in the editor" : "Now, as saved", words: nowWords, version: "", same_as_text: true } as Version,
+    ...versions];
+  const sel = (t.sel = Math.min(t.sel ?? 0, rows.length - 1));
   const list = el("div", { class: "versions" });
   rows.forEach((v, i) => {
     const delta = v.words - nowWords;
     const right = i === 0 ? `${nowWords.toLocaleString()} words`
       : v.same_as_text ? "same as now"
       : `${v.words.toLocaleString()} words (${delta >= 0 ? "+" : "−"}${Math.abs(delta).toLocaleString()})`;
-    list.append(el("button", { class: "version" + (i === historySel ? " on" : ""), "aria-pressed": String(i === historySel),
-      onClick: () => { historySel = i; renderHistory(); } },
+    list.append(el("button", { class: "version" + (i === sel ? " on" : ""), "aria-pressed": String(i === sel),
+      onClick: () => { t.sel = i; renderHistory(t); } },
       el("span", { text: v.label }), el("span", { class: "muted", text: right })));
   });
-  $panel.append(list);
+  page.append(list);
   const preview = el("div", { class: "preview" });
-  $panel.append(preview);
-  if (historySel === 0) {
+  page.append(preview);
+  t.view.scrollTop = keep;
+  if (sel === 0) {
     preview.append(el("p", { class: "muted", text: versions.length
-      ? "The text you have open. Choose an earlier version to see where it differs."
+      ? "The text as it stands. Choose an earlier version to see where it differs."
       : "No earlier versions yet. One is kept when you open a note, when you leave it, and every few minutes while you write." }));
     return;
   }
-  const v = rows[historySel];
+  const v = rows[sel];
   const old = (await svc.call<{ text: string }>("history.read", { version: v.version })).text;
   if (old === text) {
-    preview.append(el("p", { class: "muted", text: "Identical to the text you have open." }));
+    preview.append(el("p", { class: "muted", text: "Identical to the text as it stands." }));
   } else {
     const a = old.split("\n"), b = text.split("\n");
     let first = 0;
@@ -1823,20 +1914,21 @@ async function renderHistory() {
     preview.append(el("p", { class: "muted small", text: first ? "From the first difference:" : "From the top:" }),
       el("div", { class: "serif", text: a.slice(Math.max(first - 1, 0), first + 7).join("\n") }));
   }
-  $panel.append(el("div", { class: "row-btns" },
+  page.append(el("div", { class: "row-btns" },
     el("button", { class: "btn", text: "Restore", onClick: async () => {
+      const ed = await noteEditor(t);
+      if (!ed || !doc) return;
       const { fm, body } = split(old);
-      if (doc) doc.fm = fm;
-      applyEdit(body, 0);
+      doc.fm = fm;
+      ed.applyEdit(body, 0);
       renderDetails();
       toast(`Restored the version from ${v.label}. ${MOD}Z to undo.`);
-      historySel = 0;
-      renderHistory();
+      t.sel = 0;
+      renderHistory(t);
     } }),
     el("button", { class: "btn quiet", text: "Restore as a copy", onClick: async () => {
-      if (!doc) return;
       try {
-        const n = await svc.call<Note>("history.restore_copy", { path: doc.path, version: v.version });
+        const n = await svc.call<Note>("history.restore_copy", { path: toolDoc(t).path, version: v.version });
         toast(`Restored as “${n.name}”.`);
         refreshList();
       } catch (e) { fail(e); }
@@ -1850,60 +1942,68 @@ function wordPattern(word: string): RegExp {
   return new RegExp(`(?<![\\p{L}\\p{M}'’])${esc}(?![\\p{L}\\p{M}'’])`, "gu");
 }
 
-async function renderSpelling() {
-  if (!doc) return;
-  $panel.innerHTML = "";
-  $panel.append(panelHead("Spelling"));
-  let r: { misspelled: string[]; suggestions: Record<string, string[]> };
+async function renderSpelling(t: Tab) {
+  const d = toolDoc(t);
+  const text = split(noteText(d)).body;
+  let r: { misspelled: string[]; suggestions: Record<string, string[]> } | null = null, err = "";
   try {
-    r = await svc.call("spell.check", { text: cur.editor.getText(), lang: S.spellLang });
+    r = await svc.call("spell.check", { text, lang: S.spellLang });
   } catch (e) {
-    $panel.append(el("p", { class: "muted", text: e instanceof Error ? e.message : String(e) }));
-    return;
+    err = e instanceof Error ? e.message : String(e);
   }
-  cur.editor.setMisspelled(S.spellUnderline ? r.misspelled : []);
-  const text = cur.editor.getText();
+  if (!t.view) return;
+  const keep = t.view.scrollTop;
+  const page = toolPage(t);
+  if (!r) { page.append(el("p", { class: "muted", text: err })); return; }
+  // The note's underlines, where it's on show, match the list.
+  const shown = holders(d.path).find(isShown);
+  if (shown) paneOf(shown)!.editor.setMisspelled(S.spellUnderline ? r.misspelled : []);
   // In the order they appear, as the terminal's spell check goes.
   const found = r.misspelled
     .map((word) => ({ word, at: [...text.matchAll(wordPattern(word))].map((m) => m.index!) }))
     .filter((w) => w.at.length)
     .sort((a, b) => a.at[0] - b.at[0]);
   if (!found.length) {
-    $panel.append(el("p", { class: "muted", text: "No misspellings found." }));
+    page.append(el("p", { class: "muted", text: "No misspellings found." }));
     return;
   }
   for (const { word, at } of found) {
     const sugg = r.suggestions[word.toLowerCase()] ?? [];
     let next = 0;
-    // The word itself: each click goes to its next occurrence.
+    // The word itself: each click goes to its next occurrence in the note.
     const where = el("span", { class: "spell-where",
       text: at.length > 1 ? `1 of ${at.length}` : "Show" });
     const jump = el("button", { class: "spell-word",
-      title: at.length > 1 ? "Show the next place it appears" : "Show in the note", onClick: () => {
-      const here = [...cur.editor.getText().matchAll(wordPattern(word))].map((m) => m.index!);
+      title: at.length > 1 ? "Show the next place it appears" : "Show in the note", onClick: async () => {
+      const ed = await noteEditor(t);
+      if (!ed) return;
+      const here = [...ed.getText().matchAll(wordPattern(word))].map((m) => m.index!);
       if (!here.length) return;
       const i = next % here.length;
       next++;
-      cur.editor.select(here[i], here[i] + word.length);
-      cur.editor.focus();
+      ed.select(here[i], here[i] + word.length);
+      ed.focus();
       if (here.length > 1) where.textContent = `${i + 1} of ${here.length}`;
     } }, el("span", { class: "spell-text", text: word }), where, icon("chevron", 13));
-    const box = el("div", { class: "spell" },
+    page.append(el("div", { class: "spell" },
       el("div", { class: "spell-head" }, jump,
         el("button", { class: "btn quiet small", text: "Add to dictionary", onClick: async () => {
           await svc.call("spell.add", { word, lang: S.spellLang }).catch(fail);
-          renderSpelling();
+          renderSpelling(t);
+          scheduleSpelling(0);
         } })),
       sugg.length
         ? el("div", { class: "spell-sugg" },
             el("span", { class: "spell-label", text: "Replace with" }),
-            ...sugg.slice(0, 5).map((s) => el("button", { class: "chip", text: s, onClick: () => {
-              applyEdit(cur.editor.getText().replace(wordPattern(word), s), cur.editor.selection().to);
-              renderSpelling();
+            ...sugg.slice(0, 5).map((s) => el("button", { class: "chip", text: s, onClick: async () => {
+              const ed = await noteEditor(t);
+              if (!ed) return;
+              ed.applyEdit(ed.getText().replace(wordPattern(word), s), ed.selection().to);
+              renderSpelling(t);
             } })))
-        : el("div", { class: "spell-label", text: "No suggestions" }));
-    $panel.append(box);
+        : el("div", { class: "spell-label", text: "No suggestions" })));
   }
+  t.view.scrollTop = keep;
 }
 
 // ── Find and replace ─────────────────────────────────────────────────────
@@ -2011,10 +2111,10 @@ function commands(): Command[] {
     { id: "comment", label: "Insert comment", run: () => editCommand("edit.comment").catch(fail) },
     { id: "footnote", label: "Insert footnote", run: () => editCommand("edit.footnote").catch(fail) },
     { id: "table", label: "Insert table", run: () => cur.editor.insertTable() },
-    { id: "spell", label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); } },
-    { id: "history", label: "Version history", run: () => { S.panel = ""; togglePanel("history"); } },
+    { id: "spell", label: "Spell check", run: () => openTool("spell") },
+    { id: "history", label: "Version history", run: () => openTool("history") },
     { id: "outline", label: "Outline", run: openOutline },
-    { id: "preview", label: "Preview export", run: () => togglePanel("preview") },
+    { id: "preview", label: "Preview export", run: () => openTool("preview") },
     { id: "keys", label: "Keybindings", run: showKeyGuide },
     { id: "markdown", label: "Markdown reference", run: showMarkdownRef },
   ];
@@ -2081,7 +2181,7 @@ async function newWindow(note?: string) {
   if (!("__TAURI_INTERNALS__" in window)) return;
   if (note) {
     // A note moves to the new window rather than being open in two.
-    for (const t of holders(note)) {
+    for (const t of [...holders(note), ...toolTabs(note)]) {
       const p = paneOf(t);
       if (p && !(await closeTab(p.tabs.indexOf(t), p))) return;
     }
@@ -2334,13 +2434,15 @@ async function renameNote(path: string) {
   if (!name || name === old) return;
   const open = holders(path)[0];
   if (open && !(await saveDoc(open.doc, tabText(open)))) return;
+  const tools = toolTabs(path);
   try {
     const n = await svc.call<Note>("notes.rename", { path, name });
     if (open) {
       open.doc.path = n.path; open.doc.name = n.name;
       open.doc.mtime = (await svc.call<{ mtime_ns: string }>("notes.read", { path: n.path })).mtime_ns;
-      renderCrumb(); rememberTabs();
     }
+    for (const t of tools) { t.doc.path = n.path; t.doc.name = n.name; }
+    if (open || tools.length) { renderCrumb(); renderTabs(); rememberTabs(); }
     await refreshList();
   } catch (e) { fail(e); }
 }
@@ -2362,7 +2464,7 @@ async function pinNote(path: string, pinned: boolean) {
 
 async function trashNote(path: string) {
   const name = noteName(path);
-  for (const t of holders(path)) {
+  for (const t of [...holders(path), ...toolTabs(path)]) {
     const p = paneOf(t);
     if (p && !(await closeTab(p.tabs.indexOf(t), p))) return;
   }
@@ -2768,7 +2870,6 @@ function onKey(e: KeyboardEvent) {
   if (!document.getElementById("overlay")!.hidden) return;
   if (e.key === "Escape") {
     if (!$findBar.hidden) { closeFind(); e.preventDefault(); return; }
-    if (S.panel) { togglePanel(S.panel); e.preventDefault(); return; }
   }
   // Ctrl+Tab and Ctrl+Shift+Tab move between tabs, on a Mac too; so do
   // Ctrl+PgUp / Ctrl+PgDn, as on the deck.
@@ -3167,7 +3268,7 @@ async function openSettings() {
  *  throws, and gives up after a few seconds so closing can't hang. */
 async function flush() {
   const attempt = (async () => {
-    for (const t of panes.flatMap((p) => p.tabs)) {
+    for (const t of panes.flatMap((p) => p.tabs).filter((x) => !x.tool)) {
       const d = t.doc, text = tabText(t);
       for (let i = 0; i < 40 && d.saving; i++) await new Promise((r) => setTimeout(r, 50));
       if (!d.conflict) await saveDoc(d, text);
