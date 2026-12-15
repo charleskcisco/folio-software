@@ -103,6 +103,35 @@ let hideSyntax = true;
 export function setHideSyntax(on: boolean) { hideSyntax = on; }
 const refreshSyntax = StateEffect.define<null>();
 
+// While the mouse button is down, nothing opens or folds: the text would
+// shift under the pointer, and the click would turn into a selection
+// running to wherever the text moved. It all catches up on release.
+const pressed = new WeakSet<EditorView>();
+const holdWhilePressed = ViewPlugin.fromClass(class {
+  constructor(readonly view: EditorView) {}
+  destroy() { pressed.delete(this.view); }
+}, {
+  eventHandlers: {
+    mousedown(e, view) {
+      if (e.button !== 0) return;
+      pressed.add(view);
+      const up = () => {
+        window.removeEventListener("mouseup", up, true);
+        pressed.delete(view);
+        setTimeout(() => view.dispatch({ effects: refreshSyntax.of(null) }));
+      };
+      window.addEventListener("mouseup", up, true);
+    },
+  },
+});
+/** Whether an update should redraw what opens and folds with the cursor:
+ *  any change to the text, or a cursor move when the mouse isn't down. */
+function redraw(u: ViewUpdate): boolean {
+  if (u.docChanged || u.viewportChanged) return true;
+  if (u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshSyntax)))) return true;
+  return (u.selectionSet || u.focusChanged) && !pressed.has(u.view);
+}
+
 /** Whether the cursor or selection touches from..to, ends included --
  *  only while the editor has focus, so a note just opened (its cursor at
  *  the top) shows its title without the #. */
@@ -118,12 +147,7 @@ const INLINE_MARKS: Record<string, string> = {
 const syntaxPlugin = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
   constructor(view: EditorView) { this.decorations = this.build(view); }
-  update(u: ViewUpdate) {
-    if (u.docChanged || u.viewportChanged || u.selectionSet || u.focusChanged ||
-        u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshSyntax)))) {
-      this.decorations = this.build(u.view);
-    }
-  }
+  update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
   build(view: EditorView): DecorationSet {
     if (!hideSyntax) return Decoration.none;
     const doc = view.state.doc;
@@ -229,12 +253,7 @@ class MarginComment extends WidgetType {
 const commentPlugin = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
   constructor(view: EditorView) { this.decorations = this.build(view); }
-  update(u: ViewUpdate) {
-    if (u.docChanged || u.selectionSet || u.focusChanged ||
-        u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshSyntax)))) {
-      this.decorations = this.build(u.view);
-    }
-  }
+  update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
   build(view: EditorView): DecorationSet {
     const doc = view.state.doc.toString();
     const b = new RangeSetBuilder<Decoration>();
@@ -336,12 +355,7 @@ const noteNumbers = ViewPlugin.fromClass(class {
   notes: Note[] = [];
   doc: unknown = null;
   constructor(view: EditorView) { this.decorations = this.build(view); }
-  update(u: ViewUpdate) {
-    if (u.docChanged || u.selectionSet || u.focusChanged ||
-        u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshSyntax)))) {
-      this.decorations = this.build(u.view);
-    }
-  }
+  update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
   build(view: EditorView): DecorationSet {
     if (!hideSyntax) return Decoration.none;
     const text = view.state.doc.toString();
@@ -486,9 +500,7 @@ const hideMark = Decoration.replace({});
 const listPlugin = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
   constructor(view: EditorView) { this.decorations = this.build(view); }
-  update(u: ViewUpdate) {
-    if (u.docChanged || u.viewportChanged || u.selectionSet) this.decorations = this.build(u.view);
-  }
+  update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
   build(view: EditorView): DecorationSet {
     const b = new RangeSetBuilder<Decoration>();
     const heads = view.state.selection.ranges.map((r) => r.head);
@@ -750,6 +762,7 @@ export function createEditor(parent: HTMLElement, opts: {
     misspelledWords,
     spellingPlugin,
     footnotePlugin,
+    holdWhilePressed,
     syntaxPlugin,
     Prec.highest(commentPlugin),
     Prec.highest(noteNumbers),
