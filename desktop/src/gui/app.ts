@@ -1075,7 +1075,9 @@ function renderPaneTabs(p: Pane) {
     title: `${dir < 0 ? "Back" : "Forward"} (${formatCombo(keyFor(dir < 0 ? "back" : "forward")) || "no key"})`,
     disabled: !((dir < 0 ? at?.back : at?.fwd)?.length),
     onClick: () => { focusPane(p); tabHistory(dir); } }, icon("chevron", 14));
-  if (p.tabs.length) $t.append(el("span", { class: "tab-nav" }, navBtn(-1), navBtn(1)));
+  // A tool tab has no history: its arrows go, keeping their place so the
+  // tabs don't shift as you move between it and a note.
+  if (p.tabs.length) $t.append(el("span", { class: "tab-nav" + (at?.tool ? " away" : "") }, navBtn(-1), navBtn(1)));
   p.tabs.forEach((t, i) => {
     const on = i === p.active && S.view === "editor";
     const close = el("span", { class: "tab-close", role: "button", "aria-label": `Close ${t.doc.name}`,

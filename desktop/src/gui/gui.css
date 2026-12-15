@@ -408,9 +408,16 @@ body.sliding .doc { overflow-x: hidden; }
 .tool-page.wide { max-width: 760px; }
 /* A tool tab's name is the whole of what it tells you, so it takes the
    room it needs, only shrinking when the row is full. */
-.tab.tool-tab { flex: 0 1 auto; max-width: 420px; }
-/* The tab in front always shows its whole name; the others give way. */
-.tab.on { flex: 0 0 auto; max-width: 420px; }
+.tab-nav.away { visibility: hidden; }
+/* Every tab is as wide as its name -- the same in front or behind, so
+   nothing jumps as you switch. Short of room, the tabs behind shrink;
+   the one in front always shows its whole name. */
+.tab { flex: 0 1 auto; max-width: 420px; }
+.tab.on { flex-shrink: 0; }
+/* The front tab of the pane not in focus is drawn quietly; it still
+   answers the pointer like any other tab. */
+.panes.split .pane:not(.focused) .tab.on:hover {
+  background: color-mix(in srgb, var(--bg) 55%, transparent); color: var(--fg); }
 .tab-icon { display: inline-flex; flex: none; color: var(--muted); margin-right: -2px; }
 .tab.on .tab-icon { color: var(--accent); }
 .outline-row, .version {
