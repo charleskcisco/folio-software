@@ -3980,9 +3980,36 @@ def toggle_italic(text: str, cursor: int, selection=None):
     return text[:cursor] + "**" + text[cursor:], cursor + 1
 
 
-def insert_footnote(text: str, cursor: int):
-    """An inline footnote, ^[], with the cursor inside the brackets."""
-    return text[:cursor] + "^[]" + text[cursor:], cursor + 2
+FOOTNOTE_STYLES = ("inline", "reference")
+
+
+def insert_footnote(text: str, cursor: int, style: str = "inline"):
+    """A footnote at the cursor, by the Footnotes setting.
+
+    inline: ^[], with the cursor inside the brackets.
+    reference: [^n] at the cursor, n one more than the note's highest
+    numbered footnote, and its "[^n]: " line added at the end of the note
+    with the cursor there to write it -- as Obsidian does.
+    """
+    if style != "reference":
+        return text[:cursor] + "^[]" + text[cursor:], cursor + 2
+    used = [int(n) for n in re.findall(r"\[\^(\d+)\]", text)]
+    n = max(used, default=0) + 1
+    marker = f"[^{n}]"
+    body = text[:cursor] + marker + text[cursor:]
+    stripped = body.rstrip("\n")
+    last = stripped.rsplit("\n", 1)[-1]
+    # Straight under the last definition if the note ends with one;
+    # otherwise after a blank line, which Markdown needs.
+    sep = "\n" if re.match(r"\[\^[^\]]+\]:", last) else "\n\n"
+    new = stripped + sep + marker + ": "
+    return new, len(new)
+
+
+def insert_comment(text: str, cursor: int):
+    """A comment, <!---  --->, with the cursor between its spaces. Exports
+    leave it out: pandoc drops HTML comments from PDF and Word."""
+    return text[:cursor] + "<!---  --->" + text[cursor:], cursor + 6
 
 
 def insert_frontmatter(text: str):

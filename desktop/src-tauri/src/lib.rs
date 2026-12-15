@@ -497,6 +497,7 @@ fn gui_menu(h: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>
         &item("bold", "Bold", Some("CmdOrCtrl+B"))?,
         &item("italic", "Italic", Some("CmdOrCtrl+I"))?,
         &item("footnote", "Insert Footnote", None)?,
+        &item("comment", "Insert Comment", None)?,
         &item("table", "Insert Table", None)?,
         &item("citation", "Insert Citation…", None)?,
         &sep()?,

@@ -53,7 +53,7 @@ from prompt_toolkit.widgets import Button, Dialog, Label, TextArea
 
 from folio_core import (  # noqa: F401  -- re-exported for the app and its tests
     export_note, frontmatter_fields, set_frontmatter_fields, commits_behind, find_matches, replace_all, replace_one,
-    insert_footnote, insert_frontmatter, toggle_bold, toggle_italic, word_at,
+    insert_comment, insert_footnote, insert_frontmatter, toggle_bold, toggle_italic, word_at,
     _APP_DIR, _aspell_argv, _aspell_dicts, _aspell_run, _atomic_write_text,
     MARKDOWN_CHEAT_SHEET,
     _author_lastname, _autofit_tables, _bib_blocks, _BIB_GLOBALS,
@@ -3709,8 +3709,8 @@ def create_app(storage):
                  else [("^tab", "Switch tab"), ("^1/2", "Go to tab")])
     _KB_ALL = _keys([
         ("esc", "Folio"), ("^p", "Commands"), ("^q", "Quit"), ("^s", "Save"),
-        ("^b", "Bold"), ("^i", "Italic"), ("^k", "Footnote"), ("^r", "Cite"),
-        ("^f", "Find/Replace"), ("^l", "Outline"), ("^z", "Undo"),
+        ("^b", "Bold"), ("^i", "Italic"), ("^k", "Footnote"), ("^/", "Comment"),
+        ("^r", "Cite"), ("^f", "Find/Replace"), ("^l", "Outline"), ("^z", "Undo"),
         ("^y", "Redo"), ("^n", "New note"), ("^o", "Open note"),
         ("^t", "Open in tab"), ("^w", "Close tab"),
     ] + _TAB_KEYS)
@@ -3718,7 +3718,7 @@ def create_app(storage):
         _keys([("esc", "Folio"),
                ("^p", "Commands"), ("^q", "Quit"), ("^s", "Save")]),
         _keys([("^b", "Bold"), ("^i", "Italic"), ("^k", "Footnote"),
-               ("^r", "Cite"), ("^f", "Find/Replace")]),
+               ("^/", "Comment"), ("^r", "Cite"), ("^f", "Find/Replace")]),
         _keys([("^l", "Outline"), ("^z", "Undo"), ("^y", "Redo")]),
         _keys([("^n", "New note"), ("^o", "Open note"),
                ("^t", "Open in tab"), ("^w", "Close tab")] + _TAB_KEYS),
@@ -4223,7 +4223,12 @@ def create_app(storage):
 
     def do_footnote():
         buf = editor_area.buffer
-        _apply_edit(buf, insert_footnote(buf.text, buf.cursor_position))
+        style = str(_load_config().get("footnote_style") or "inline")
+        _apply_edit(buf, insert_footnote(buf.text, buf.cursor_position, style))
+
+    def do_comment():
+        buf = editor_area.buffer
+        _apply_edit(buf, insert_comment(buf.text, buf.cursor_position))
 
     def do_insert_table():
         """A small empty table at the cursor, on lines of its own with a
@@ -4725,6 +4730,9 @@ def create_app(storage):
             ("width", f"Line width: {state.line_width.capitalize()}"),
             ("autosave",
              f"Save automatically: {'on' if state.autosave_secs else 'off'}"),
+            ("footnotes", "Footnotes: "
+             + ("reference [^1]" if cfg.get("footnote_style") == "reference"
+                else "inline ^[ ]")),
             ("spell",
              f"Spelling language: {state.spell_lang or 'default'}"),
             (None, "Exporting"),
@@ -4813,6 +4821,11 @@ def create_app(storage):
                     state.autosave_secs = 0 if state.autosave_secs else 30
                     cfg = _load_config()
                     cfg["autosave_secs"] = state.autosave_secs
+                    _save_config(cfg)
+                elif choice == "footnotes":
+                    cfg = _load_config()
+                    cfg["footnote_style"] = ("inline" if cfg.get("footnote_style") == "reference"
+                                             else "reference")
                     _save_config(cfg)
                 elif choice == "exportfont":
                     families = await asyncio.get_running_loop().run_in_executor(
@@ -5252,6 +5265,11 @@ def create_app(storage):
     def _(event):
         do_footnote()
 
+    # ^/ -- a terminal sends Ctrl+/ as ^_ .
+    @kb.add("c-_", filter=editor_focused)
+    def _(event):
+        do_comment()
+
     @kb.add("c-w", filter=is_editor & no_float)
     def _(event):
         close_tab()
@@ -5447,6 +5465,7 @@ def create_app(storage):
                     ("Export as Word document", "", cmd_export_docx),
                     ("Find and replace", _key("^F"), cmd_find),
                 ] + ([("Insert citation", _key("^R"), cmd_cite)] if state.citations else []) + [
+                    ("Insert comment", _key("^/"), do_comment),
                     ("Insert footnote", _key("^K"), do_footnote),
                     ("Insert frontmatter", "", do_insert_frontmatter),
                     ("Insert table", "", do_insert_table),

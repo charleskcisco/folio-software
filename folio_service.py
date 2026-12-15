@@ -73,6 +73,8 @@ _SETTINGS = {
     "export_font": lambda v: isinstance(v, str) and len(v) < 100,
     # Desktop sidebar: each note by its file name or its frontmatter title.
     "sidebar_label": lambda v: v in ("name", "title"),
+    # Both interfaces: ^[inline] footnotes, or [^1] with the note at the end.
+    "footnote_style": lambda v: v in core.FOOTNOTE_STYLES,
     "sidebar_folders": lambda v: isinstance(v, bool),
     # Desktop: whether the app asks GitHub for newer releases.
     "update_check": lambda v: isinstance(v, bool),
@@ -409,7 +411,11 @@ class Service:
         return self._edit(core.toggle_italic(text, cursor, tuple(selection) if selection else None))
 
     async def edit_footnote(self, text, cursor):
-        return self._edit(core.insert_footnote(text, cursor))
+        style = str(core._load_config().get("footnote_style") or "inline")
+        return self._edit(core.insert_footnote(text, cursor, style))
+
+    async def edit_comment(self, text, cursor):
+        return self._edit(core.insert_comment(text, cursor))
 
     async def edit_insert_frontmatter(self, text):
         new_text, message = core.insert_frontmatter(text)

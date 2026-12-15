@@ -178,7 +178,8 @@ This functionality mirrors two Obsidian plugins that I designed for my own perso
 | Ctrl+G   | Toggle keybindings panel             |
 | Ctrl+I   | Italic                               |
 | Ctrl+L   | Outline (jump to a heading)          |
-| Ctrl+K   | Insert blank footnote (`^[]`)        |
+| Ctrl+K   | Insert footnote (`^[]`, or `[^1]` with the Footnotes option) |
+| Ctrl+/   | Insert comment (`<!---  --->`, left out of exports) |
 | Ctrl+N   | New note                             |
 | Ctrl+O   | Open another note (back to the list) |
 | Ctrl+P   | Command palette                      |

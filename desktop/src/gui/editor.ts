@@ -36,6 +36,8 @@ const markdownStyle = HighlightStyle.define([
   // The syntax itself: #, *, >, list markers, link brackets.
   { tag: [t.processingInstruction, t.meta, t.punctuation, t.labelName], color: "var(--muted)" },
   { tag: t.list, color: "var(--fg)" },
+  // <!-- comments -->: a quiet box, since exports leave them out.
+  { tag: t.comment, class: "cm-md-comment" },
 ]);
 
 // ── Footnotes ────────────────────────────────────────────────────────────
@@ -441,7 +443,8 @@ export function createEditor(parent: HTMLElement, opts: {
     // on the deck (a Mac's ⌘↑ / ⌘↓ already are).
     keymap.of([{ key: "Mod-ArrowUp", run: cursorDocStart, shift: selectDocStart },
       { key: "Mod-ArrowDown", run: cursorDocEnd, shift: selectDocEnd }]),
-    keymap.of([...historyKeymap, ...defaultKeymap, ...foldKeymap,
+    // Not CodeMirror's own comment toggles: ⌘/ is Folio's Insert comment.
+    keymap.of([...historyKeymap, ...defaultKeymap.filter((b) => b.key !== "Mod-/" && b.key !== "Alt-A"), ...foldKeymap,
       ...searchKeymap.filter((b) => b.key !== "Mod-f" && b.key !== "Mod-g")]),
     EditorView.contentAttributes.of({
       "aria-label": "Note", spellcheck: "false", autocorrect: "off",

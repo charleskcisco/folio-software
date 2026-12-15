@@ -52,6 +52,7 @@ const S = {
   exportFont: "",                         // "" is De Gruyter Serif
   sidebarLabel: "name" as "name" | "title",
   sidebarFolders: true,
+  footnoteStyle: "inline" as "inline" | "reference",
   updateCheck: true,
 };
 
@@ -1351,7 +1352,7 @@ async function editCommand(method: string) {
   const { from, to } = cur.editor.selection();
   const sel = from !== to ? [from, to] : null;
   const r = await svc.call<{ text: string; cursor: number }>(method,
-    { text: cur.editor.getText(), cursor: to, ...(method !== "edit.footnote" ? { selection: sel } : {}) });
+    { text: cur.editor.getText(), cursor: to, ...(method === "edit.footnote" || method === "edit.comment" ? {} : { selection: sel }) });
   applyEdit(r.text, r.cursor);
 }
 
@@ -1831,6 +1832,7 @@ function commands(): Command[] {
     { id: "export-docx", label: "Export as Word document", run: () => runExport("docx") },
     { id: "find", label: "Find and replace", run: openFind },
     { id: "citation", label: "Insert citation", run: insertCitation, when: () => S.citations },
+    { id: "comment", label: "Insert comment", run: () => editCommand("edit.comment").catch(fail) },
     { id: "footnote", label: "Insert footnote", run: () => editCommand("edit.footnote").catch(fail) },
     { id: "table", label: "Insert table", run: () => cur.editor.insertTable() },
     { id: "spell", label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); } },
@@ -1860,9 +1862,10 @@ function appActions(): Command[] {
 /** Everything a hotkey can be set for: the palette's commands, then these. */
 function bindables(): Command[] { return [...commands(), ...appActions()]; }
 
-// As on the deck (^F, ^L, ^R, ^G, ^K), where a terminal allows it.
+// As on the deck (^F, ^R, ^G, ^K, ^/), where a terminal allows it.
+// Outline has none: ⌘L can lock a Mac. (The deck keeps ^L.)
 const DEFAULT_KEYS: Record<string, string> = {
-  find: "Mod+F", outline: "Mod+L", citation: "Mod+R", footnote: "Mod+K",
+  find: "Mod+F", citation: "Mod+R", footnote: "Mod+K", comment: "Mod+/",
   keys: "Mod+G",
   // As in Finder and Notes on a Mac.
   sidebar: isMac ? "Mod+Ctrl+S" : "Mod+\\",
@@ -2951,6 +2954,11 @@ async function openSettings() {
         startAutosave();
         setSetting("autosave_secs", S.autosaveSecs);
       }), `The second typing stops, the active note autosaves. ${MOD}S saves manually.`),
+    settingRow("Footnotes", segmented("Footnotes",
+      [["inline", "Inline ^[ ]"], ["reference", "Reference [^1]"]], S.footnoteStyle, (v) => {
+        S.footnoteStyle = v as "inline" | "reference";
+        setSetting("footnote_style", v);
+      }), "Inline keeps a note's text where it's cited. Reference puts [^1] there and the note at the end."),
     settingRow("Underline misspellings", segmented("Underline misspellings",
       [[true, "On"], [false, "Off"]], S.spellUnderline, (on) => {
         S.spellUnderline = on;
@@ -3046,6 +3054,7 @@ export async function start() {
   S.exportFont = typeof cfg.export_font === "string" ? cfg.export_font : "";
   S.sidebarLabel = cfg.sidebar_label === "title" ? "title" : "name";
   S.sidebarFolders = cfg.sidebar_folders !== false;
+  S.footnoteStyle = cfg.footnote_style === "reference" ? "reference" : "inline";
   S.updateCheck = cfg.update_check !== false;
   applyTheme(cfg.color_scheme);
   S.font = typeof cfg.editor_font === "string" ? cfg.editor_font : "";

@@ -3305,3 +3305,15 @@ def test_renumber_edits_matches_the_desktop():
     ]
     for txt, touched, want in cases:
         assert apply(txt, touched) == want, (txt, apply(txt, touched))
+
+
+def test_reference_footnotes_and_comments():
+    from folio_core import insert_comment, insert_footnote
+    t, c = insert_footnote("Hello world.", 5)
+    assert (t, c) == ("Hello^[] world.", 7)
+    t, c = insert_footnote("Hello world.", 5, "reference")
+    assert t == "Hello[^1] world.\n\n[^1]: " and c == len(t)
+    t, c = insert_footnote("A[^1] b.\n\n[^1]: One.\n", 8, "reference")
+    assert t == "A[^1] b.[^2]\n\n[^1]: One.\n[^2]: " and c == len(t)
+    t, c = insert_comment("ab", 1)
+    assert t == "a<!---  --->b" and t[c - 1:c + 1] == "  "
