@@ -732,8 +732,9 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 /* A footnote away from the cursor (Formatting marks: Hide): its number,
    raised, in the footnote color; hovering shows the note. */
 .editor .cm-fn-num {
-  position: relative; color: var(--heading); font: 600 0.62em/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  vertical-align: 0.75em; padding: 0 1px; cursor: pointer;
+  /* In the writing font, as a printed footnote number. */
+  position: relative; color: var(--heading); font-size: 0.68em; line-height: 1; font-weight: 500;
+  vertical-align: 0.7em; padding: 0 1px; cursor: pointer;
 }
 .editor .cm-fn-num:hover { text-decoration: underline; }
 .editor .cm-fn-pop {
