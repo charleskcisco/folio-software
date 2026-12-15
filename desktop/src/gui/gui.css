@@ -754,7 +754,7 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 .status .count .count-parts { display: inline-flex; gap: 14px; }
 .status .count .count-key { opacity: 0.6; }
 
-/* Print preview: a wider panel of paper pages. */
+/* Preview export: a wider panel of paper pages. */
 .panel.wide { flex: 0 0 min(560px, 44%); }
 .preview-pages { display: flex; flex-direction: column; gap: 14px; padding: 4px 2px 20px; }
 .preview-page {
@@ -773,7 +773,7 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
 }
 .editor .cm-image:not(.block) img { max-height: 160px; }
 
-/* The print preview's resize handle: no width of its own in the row (it
+/* The export preview's resize handle: no width of its own in the row (it
    takes back one gap), an 8px grip straddling the gap. */
 .panel-resizer { flex: none; width: 0; margin-left: -6px; position: relative; z-index: 5; }
 .panel-resizer[hidden] { display: none; }

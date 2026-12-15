@@ -3581,7 +3581,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
     typst; None if typst or pandoc can't do it.
 
     preview does the same, but returns the pages themselves, each as SVG
-    -- the desktop's print preview.
+    -- the desktop's export preview.
     """
     pages_only = pages_only or preview
     if not entry:

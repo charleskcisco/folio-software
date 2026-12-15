@@ -555,8 +555,12 @@ function makePane(): Pane {
   // the doc's edges can fade without fading the panel's own.
   const root = el("section", { class: "pane" }, head, el("div", { class: "doc-panel" }, $editorWrap));
   const p: Pane = { root, head, $tabs, $editorWrap, $details, editor, tabs: [], active: -1 };
-  // Clicking or tabbing into a pane makes it the one commands act on.
-  root.addEventListener("pointerdown", () => focusPane(p), true);
+  // Clicking or tabbing into a pane makes it the one commands act on --
+  // but not a click on the bare tab bar, which only drags the window.
+  root.addEventListener("pointerdown", (e) => {
+    if ((e.target as HTMLElement).hasAttribute?.("data-tauri-drag-region")) return;
+    focusPane(p);
+  }, true);
   root.addEventListener("focusin", () => focusPane(p));
   return p;
 }
@@ -1649,7 +1653,7 @@ function togglePanel(name: typeof S.panel) {
   if (S.panel) renderPanel();
 }
 
-// The print preview's width: dragged by the handle on its left edge,
+// The export preview's width: dragged by the handle on its left edge,
 // kept between launches; double-click puts it back.
 let previewWidth = Number(localStorage.getItem("folio.previewWidth")) || 0;
 function syncPanelWidth() {
@@ -1662,7 +1666,7 @@ function syncPanelWidth() {
 window.addEventListener("resize", () => syncPanelWidth());
 function previewResizer(): HTMLElement {
   const handle = el("div", { class: "panel-resizer", hidden: true, role: "separator",
-    "aria-orientation": "vertical", "aria-label": "Resize the print preview",
+    "aria-orientation": "vertical", "aria-label": "Resize the export preview",
     title: "Drag to resize; double-click to reset" });
   handle.addEventListener("pointerdown", (e: PointerEvent) => {
     e.preventDefault();
@@ -1708,7 +1712,7 @@ async function renderPanel() {
   }
 }
 
-// ── Print preview ────────────────────────────────────────────────────────
+// ── Preview export ────────────────────────────────────────────────────────
 // The note's pages as its PDF would print them -- style, spacing, notes
 // and all -- redrawn a moment after typing stops. Pages are typst's SVGs,
 // each in an <img> so their ids can't collide.
@@ -1727,7 +1731,7 @@ function renderPreview() {
   }
   previewShown = null;
   $panel.innerHTML = "";
-  $panel.append(panelHead("Print preview",
+  $panel.append(panelHead("Preview export",
     el("span", { class: "muted small preview-state", text: "Laying out…" })),
     el("div", { class: "preview-pages" }));
   schedulePreview(0);
@@ -2010,7 +2014,7 @@ function commands(): Command[] {
     { id: "spell", label: "Spell check", run: () => { S.panel = ""; togglePanel("spell"); } },
     { id: "history", label: "Version history", run: () => { S.panel = ""; togglePanel("history"); } },
     { id: "outline", label: "Outline", run: openOutline },
-    { id: "preview", label: "Print preview", run: () => togglePanel("preview") },
+    { id: "preview", label: "Preview export", run: () => togglePanel("preview") },
     { id: "keys", label: "Keybindings", run: showKeyGuide },
     { id: "markdown", label: "Markdown reference", run: showMarkdownRef },
   ];
