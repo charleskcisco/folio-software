@@ -868,8 +868,10 @@ function continueList(view: EditorView): boolean {
     return true;
   }
   if (cont.exit) {
-    // An empty item: remove the marker and leave the list, as the deck does.
-    view.dispatch({ changes: { from: line.from, to: sel.head }, userEvent: "delete" });
+    // An empty item or quote line: remove the marker and leave the list
+    // or quote, as the deck does.
+    view.dispatch({ changes: { from: line.from, to: sel.head, insert: cont.keep },
+                    selection: { anchor: line.from + cont.keep.length }, userEvent: "delete" });
     return true;
   }
   view.dispatch(state.replaceSelection("\n" + cont.prefix), { scrollIntoView: true, userEvent: "input" });
@@ -980,8 +982,10 @@ export function createEditor(parent: HTMLElement, opts: {
     listPlugin,
     folding,
     headingFoldPlugin,
+    // Highest: lang-markdown adds its own Enter (insertNewlineContinueMarkup)
+    // at Prec.high, ahead of this, and it differs from the deck's rule.
+    Prec.highest(keymap.of([{ key: "Enter", run: continueList }])),
     Prec.high(keymap.of([
-      { key: "Enter", run: continueList },
       ...opts.keys.map((k) => ({ key: k.key, run: () => { k.run(); return true; }, preventDefault: true })),
     ])),
     // Ctrl+Up / Ctrl+Down: top and bottom of the note on Windows too, as

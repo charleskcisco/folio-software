@@ -1649,6 +1649,15 @@ def test_list_continuation():
         "- ": (True, ""),
         "1. ": (True, ""),
         "- [ ] ": (True, ""),
+        "  - ": (True, ""),
+        "> quoted": (False, "> "),
+        ">quoted": (False, "> "),
+        "> > nested": (False, "> > "),
+        "> ": (True, "\n"),
+        ">": (True, "\n"),
+        "> - item": (False, "> - "),
+        "> 2. item": (False, "> 3. "),
+        "> - ": (True, "> "),
         "plain text": None,
         "---": None,
         "-": None,
@@ -2993,7 +3002,8 @@ def test_desktop_rules_match_core():
     rng = random.Random(7)
     lines = ["- a", "- ", "-", "* [ ] task", "+ [x] ", "  - nested", "1. one",
              "9) nine", "10. ", "  3. x", "---", "-x", "1.x", "text", "", "\t- tab",
-             "- [X] done", "12) ", "  ", "-  two spaces"]
+             "- [X] done", "12) ", "  ", "-  two spaces", "> q", ">q", "> ", ">",
+             "> > deep", "> - item", "> 3) x", "> - ", ">\t- [ ] t", "  > spaced"]
     for _ in range(400):
         lines.append("".join(rng.choice([" ", "\t", "-", "*", "+", "1", "9", ".", ")",
                                          "[", "]", "x", " ", "a"]) for _ in range(rng.randint(0, 9))))
@@ -3005,7 +3015,7 @@ def test_desktop_rules_match_core():
 import('{rules.as_uri()}').then(m => {{
   const lines = {json.dumps(lines)}, names = {json.dumps(names)}, qs = {json.dumps(queries)};
   const cont = lines.map(l => {{ const c = m.listContinuation(l);
-    return c === null ? null : c.exit ? [true, c.indent] : [false, c.prefix]; }});
+    return c === null ? null : c.exit ? [true, c.keep] : [false, c.prefix]; }});
   const ranks = qs.map(q => names.map(n => m.rank(q, n)));
   console.log(JSON.stringify({{cont, ranks}}));
 }});"""

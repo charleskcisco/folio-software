@@ -5242,9 +5242,10 @@ def create_app(storage):
         cont = _list_continuation(buf.document.current_line)
         if cont is None:
             buf.insert_text("\n")
-        elif cont[0]:  # empty item -> remove the marker, exit the list
+        elif cont[0]:  # empty item or quote line -> leave the list or quote
             buf.delete_before_cursor(
                 count=len(buf.document.current_line_before_cursor))
+            buf.insert_text(cont[1])
         else:          # continue the list with the next marker
             buf.insert_text("\n" + cont[1])
 

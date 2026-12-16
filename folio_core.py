@@ -3362,32 +3362,47 @@ def _list_continuation(line):
 
     Returns:
       None            -- not a list item; Enter should insert a plain newline.
-      (True, indent)  -- an *empty* list item (marker only); Enter should wipe
-                         the marker and exit the list.
-      (False, prefix) -- a list item with content; Enter should start the next
-                         item with `prefix` (indent + marker, number bumped,
-                         tasks reset to unchecked).
+      (True, keep)    -- an *empty* item or quote line (marker only); Enter
+                         should replace the line with `keep` -- "" to leave
+                         a list; "\n" to leave a quote, so a blank line
+                         keeps the next paragraph out of it (Markdown would
+                         run it into the quote); "> " to leave a list inside
+                         a quote but stay in the quote.
+      (False, prefix) -- a line with content; Enter should start the next
+                         with `prefix` (indent + marker, number bumped,
+                         tasks reset to unchecked, > kept for a quote).
     """
+    # Block quote: "> text" continues with "> "; an empty "> " ends it. A
+    # list inside the quote continues as a list, inside the quote.
+    m = re.match(r"^(\s*(?:>[ \t]?)+)(.*)$", line)
+    if m:
+        quote, rest = m.groups()
+        if not quote.endswith((" ", "\t")):
+            quote += " "
+        inner = _list_continuation(rest)
+        if inner is None:
+            return (True, "\n") if rest.strip() == "" else (False, quote)
+        return (True, quote) if inner[0] else (False, quote + inner[1])
     # Task item (bullet + checkbox) -- check before the plain-bullet rule.
     m = re.match(r"^(\s*)([-*+])\s+\[[ xX]\]\s*(.*)$", line)
     if m:
         indent, bullet, content = m.groups()
         if content.strip() == "":
-            return (True, indent)
+            return (True, "")
         return (False, f"{indent}{bullet} [ ] ")
     # Bullet item (requires whitespace after the marker, so "---" / "-" don't match).
     m = re.match(r"^(\s*)([-*+])\s+(.*)$", line)
     if m:
         indent, bullet, content = m.groups()
         if content.strip() == "":
-            return (True, indent)
+            return (True, "")
         return (False, f"{indent}{bullet} ")
     # Numbered item ("1. " or "1) ").
     m = re.match(r"^(\s*)(\d+)([.)])\s+(.*)$", line)
     if m:
         indent, num, sep, content = m.groups()
         if content.strip() == "":
-            return (True, indent)
+            return (True, "")
         return (False, f"{indent}{int(num) + 1}{sep} ")
     return None
 

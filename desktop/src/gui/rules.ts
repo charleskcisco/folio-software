@@ -4,26 +4,37 @@
 // originals; change one, change both.
 
 /** folio_core._list_continuation: what Enter does on a list line.
- *  null: not a list item. {exit: true, indent}: an empty item -- remove
- *  the marker and leave the list. {exit: false, prefix}: start the next
- *  item with prefix (number bumped, task boxes unticked). */
-export type Continuation = { exit: true; indent: string } | { exit: false; prefix: string };
+ *  null: not a list item. {exit: true, keep}: an empty item or quote line --
+ *  replace the line with keep ("" leaves a list, "\n" a quote; "> " leaves a
+ *  list inside a quote but stays in the quote). {exit: false, prefix}:
+ *  start the next line with prefix (number bumped, task boxes unticked). */
+export type Continuation = { exit: true; keep: string } | { exit: false; prefix: string };
 
 export function listContinuation(line: string): Continuation | null {
+  const q = /^(\s*(?:>[ \t]?)+)(.*)$/.exec(line);
+  if (q) {
+    let [, quote, rest] = q;
+    if (!/[ \t]$/.test(quote)) quote += " ";
+    const inner = listContinuation(rest);
+    // Leaving a quote leaves a blank line too: Markdown runs a line written
+    // straight under a quote into it.
+    if (inner === null) return rest.trim() === "" ? { exit: true, keep: "\n" } : { exit: false, prefix: quote };
+    return inner.exit ? { exit: true, keep: quote } : { exit: false, prefix: quote + inner.prefix };
+  }
   let m = /^(\s*)([-*+])\s+\[[ xX]\]\s*(.*)$/.exec(line);
   if (m) {
     const [, indent, bullet, content] = m;
-    return content.trim() === "" ? { exit: true, indent } : { exit: false, prefix: `${indent}${bullet} [ ] ` };
+    return content.trim() === "" ? { exit: true, keep: "" } : { exit: false, prefix: `${indent}${bullet} [ ] ` };
   }
   m = /^(\s*)([-*+])\s+(.*)$/.exec(line);
   if (m) {
     const [, indent, bullet, content] = m;
-    return content.trim() === "" ? { exit: true, indent } : { exit: false, prefix: `${indent}${bullet} ` };
+    return content.trim() === "" ? { exit: true, keep: "" } : { exit: false, prefix: `${indent}${bullet} ` };
   }
   m = /^(\s*)(\d+)([.)])\s+(.*)$/.exec(line);
   if (m) {
     const [, indent, num, sep, content] = m;
-    return content.trim() === "" ? { exit: true, indent } : { exit: false, prefix: `${indent}${Number(num) + 1}${sep} ` };
+    return content.trim() === "" ? { exit: true, keep: "" } : { exit: false, prefix: `${indent}${Number(num) + 1}${sep} ` };
   }
   return null;
 }
