@@ -385,6 +385,35 @@ function noteHTML(text: string): string {
 
 type NoteComment = { offset: number; text: string; open: number; length: number };
 
+// A folded note's text, shown while the pointer is on its number. One box
+// for the page, placed by hand: a hover rule stuck on in WebKit when the
+// number was redrawn under a still pointer, and the editor clipped a box
+// near the column's right edge.
+let notePop: HTMLElement | null = null;
+let notePopFor: HTMLElement | null = null;
+function hideNotePop() { notePop?.remove(); notePop = null; notePopFor = null; }
+function showNotePop(sup: HTMLElement, text: string) {
+  hideNotePop();
+  const pop = document.createElement("div");
+  pop.className = "cm-fn-pop";
+  if (text.trim()) pop.innerHTML = noteHTML(text.trim());
+  else pop.textContent = "Empty footnote";
+  document.body.append(pop);
+  const r = sup.getBoundingClientRect();
+  const left = Math.max(8, Math.min(r.left - 10, innerWidth - pop.offsetWidth - 8));
+  let top = r.bottom + 6;
+  if (top + pop.offsetHeight > innerHeight - 8) top = Math.max(8, r.top - pop.offsetHeight - 6);
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+  notePop = pop; notePopFor = sup;
+}
+// Gone the moment its number is: on a click, a key, a scroll, or a redraw.
+for (const ev of ["pointerdown", "keydown", "wheel", "blur"]) addEventListener(ev, hideNotePop, true);
+addEventListener("scroll", hideNotePop, true);
+addEventListener("pointermove", (e) => {
+  if (notePopFor && (!notePopFor.isConnected || !notePopFor.contains(e.target as Node))) hideNotePop();
+}, true);
+
 class NoteNumber extends WidgetType {
   constructor(readonly n: number, readonly text: string, readonly inside: number,
               readonly comments: NoteComment[] = []) { super(); }
@@ -410,11 +439,8 @@ class NoteNumber extends WidgetType {
     sup.className = "cm-fn-num";
     sup.textContent = String(this.n);
     sup.setAttribute("aria-label", `Footnote ${this.n}`);
-    const pop = document.createElement("span");
-    pop.className = "cm-fn-pop";
-    if (this.text.trim()) pop.innerHTML = noteHTML(this.text.trim());
-    else pop.textContent = "Empty footnote";
-    sup.append(pop);
+    sup.addEventListener("pointerenter", () => showNotePop(sup, this.text));
+    sup.addEventListener("pointerleave", hideNotePop);
     sup.addEventListener("mousedown", (e) => {
       e.preventDefault(); e.stopPropagation();
       let at: number;

@@ -756,14 +756,14 @@ body.animate.no-sidebar .foot-btn .label { transition: opacity 0.1s ease; }
   vertical-align: 0.7em; padding: 0 1px; cursor: pointer;
 }
 .editor .cm-fn-num:hover { text-decoration: underline; }
-.editor .cm-fn-pop {
-  display: none; position: absolute; top: 1.9em; left: -10px; z-index: 5;
+.cm-fn-pop {
+  position: fixed; z-index: 50;
   width: max-content; max-width: 320px; white-space: normal; text-align: left; text-indent: 0;
+  overflow-wrap: anywhere;
   font: 400 13.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--fg);
   padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); pointer-events: none;
 }
-.editor .cm-fn-num:hover .cm-fn-pop { display: block; }
 
 /* A folded footnote's comments: cards in the margin only; without room
    for a margin they wait inside the note until it opens. */
