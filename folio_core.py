@@ -620,6 +620,72 @@ class VaultStorage:
         _win_long(path).mkdir(parents=True)
         return rel
 
+    def _folder_path(self, folder: str) -> Path:
+        """A shown folder's path, refusing what is not one."""
+        rel = safe_entry_name(folder or "")
+        path = self.vault_dir / rel
+        if not rel or not _win_long(path).is_dir():
+            raise ValueError(f"No folder called “{folder}”.")
+        return path
+
+    def rename_folder(self, folder: str, new_name: str) -> tuple[str, list]:
+        """Rename a folder in place (or, with "/" in new_name, move it
+        under the vault root), its notes' histories with it. Returns the
+        new name and (old path, new Entry) for each note inside."""
+        old = self._folder_path(folder)
+        new_rel = safe_entry_name(new_name)
+        if not new_rel:
+            raise ValueError("A folder needs a name.")
+        if any(p.startswith(".") for p in new_rel.split("/")):
+            raise ValueError("A folder whose name starts with a dot is hidden.")
+        new = (old.parent / new_rel) if "/" not in new_rel else (self.vault_dir / new_rel)
+        if new == old:
+            return str(old.relative_to(self.vault_dir)).replace(os.sep, "/"), []
+        if old in new.parents:
+            raise ValueError("A folder can't go inside itself.")
+        if _win_long(new).exists():
+            try:
+                same = os.path.samefile(_win_long(old), _win_long(new))
+            except OSError:
+                same = False
+            if not same:
+                raise FileExistsError(str(new))
+        notes = [Path(full) for full, rel in self._walk_md()
+                 if old in _win_plain(Path(full)).parents]
+        _win_long(new.parent).mkdir(parents=True, exist_ok=True)
+        _win_long(old).rename(_win_long(new))
+        moved = []
+        for p in notes:
+            p = _win_plain(p)
+            q = new / p.relative_to(old)
+            if self.history is not None:
+                try:
+                    self.history.rename(p, q)
+                except (OSError, ValueError):
+                    pass
+            rel = q.relative_to(self.vault_dir).with_suffix("")
+            q = _win_long(q)
+            moved.append((p, Entry(path=q, name=str(rel), modified=q.stat().st_mtime)))
+        return str(new.relative_to(self.vault_dir)).replace(os.sep, "/"), moved
+
+    def trash_folder(self, folder: str) -> tuple[int, bool]:
+        """Move every note in a folder to the trash, then remove the folder
+        if nothing else is left in it. Files that aren't notes (images and
+        the like) are never touched: the folder stays for them. Returns
+        how many notes went, and whether the folder is gone."""
+        path = self._folder_path(folder)
+        notes = [Path(full) for full, _ in self._walk_md()
+                 if path in _win_plain(Path(full)).parents]
+        for p in notes:
+            self.delete_entry(Entry(path=p, name="", modified=0.0))
+        # Remove what is now empty, deepest first; stop at anything left.
+        for dirpath, _dirs, _files in sorted(os.walk(_win_long(path)), key=lambda t: -len(t[0])):
+            try:
+                os.rmdir(dirpath)
+            except OSError:
+                pass
+        return len(notes), not _win_long(path).exists()
+
     def duplicate_entry(self, entry: Entry) -> str:
         """Copy a note to "<name> (copy)", "<name> (copy 2)", ... beside it,
         and return the new name."""

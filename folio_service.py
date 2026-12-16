@@ -249,6 +249,27 @@ class Service:
     async def folders_list(self):
         return await asyncio.to_thread(self.storage.list_folders)
 
+    async def folders_rename(self, folder, name):
+        try:
+            new, moved = await asyncio.to_thread(self.storage.rename_folder, folder, name)
+        except FileExistsError:
+            raise ServiceError(REFUSED, f"There's already a folder called “{name}”.")
+        except ValueError as e:
+            raise ServiceError(REFUSED, str(e))
+        for p, e in moved:
+            old = os.path.splitext(os.path.relpath(p, self.storage.vault_dir))[0]
+            self._carry_pin(old, e.name)
+        pinned = self._pinned()
+        return {"name": new, "moved": [{"from": str(p), "note": self._note_json(e, pinned)}
+                                       for p, e in moved]}
+
+    async def folders_trash(self, folder):
+        try:
+            n, gone = await asyncio.to_thread(self.storage.trash_folder, folder)
+        except ValueError as e:
+            raise ServiceError(REFUSED, str(e))
+        return {"trashed": n, "removed": gone}
+
     async def folders_create(self, name):
         try:
             rel = await asyncio.to_thread(self.storage.create_folder, name)

@@ -2306,7 +2306,7 @@ def test_footnote_that_is_only_a_citation():
 
 def test_folders_and_moving_notes():
     with tempfile.TemporaryDirectory() as td:
-        storage = VaultStorage(Path(td) / "vault")
+        storage = VaultStorage(Path(td) / "vault", history=folio_core.NoteHistory(Path(td) / "hist"))
         v = storage.vault_dir
         a = storage.create_entry("essay")
         storage.save_entry(a, "text")
@@ -2347,6 +2347,27 @@ def test_folders_and_moving_notes():
                 pass
         assert (v / "Latin" / "essay.md").read_text() == "other"
         assert (v / "essay.md").read_text() == "text"
+        # Renaming a folder takes its notes, and their history, along.
+        storage.save_entry(storage.create_entry("Latin/Vergil/aeneid"), "arma")
+        hist_before = len(storage.history.versions(v / "Latin" / "Vergil" / "aeneid.md"))
+        new, moved = storage.rename_folder("Latin", "Roman")
+        assert new == "Roman" and not (v / "Latin").exists()
+        assert sorted(e.name.replace(os.sep, "/") for _, e in moved) == [
+            "Roman/Vergil/aeneid", "Roman/caesar", "Roman/essay"]
+        assert len(storage.history.versions(v / "Roman" / "Vergil" / "aeneid.md")) == hist_before > 0
+        for bad, err in (("History", FileExistsError), ("", ValueError), ("Roman/Vergil/x", ValueError)):
+            try:
+                storage.rename_folder("Roman", bad)
+                assert False, bad
+            except err:
+                pass
+        # Trashing a folder trashes its notes and leaves other files be.
+        (v / "Roman" / "Vergil" / "map.png").write_bytes(b"x")
+        n, gone = storage.trash_folder("Roman")
+        assert n == 3 and not gone
+        assert (v / "Roman" / "Vergil" / "map.png").exists() and not (v / "Roman" / "caesar.md").exists()
+        assert {p.stem for p in storage.list_trash()} >= {"aeneid", "caesar", "essay"}
+        assert storage.trash_folder("History/Greek") == (0, True)
     print("  folders and moving notes OK")
 
 
@@ -2525,8 +2546,12 @@ def test_service():
             assert svc.call("folders.create", name="Class")["error"]["code"] == -32003
             inside = svc.ok("notes.move", path=renamed["path"], folder="Class/Week 1")
             assert inside["name"] == "Class/Week 1/final" and inside["pinned"]
-            renamed = svc.ok("notes.move", path=inside["path"], folder="")
+            inside = svc.ok("folders.rename", folder="Class", name="Term")
+            assert inside["name"] == "Term" and [m["note"]["name"] for m in inside["moved"]] == ["Term/Week 1/final"]
+            assert inside["moved"][0]["note"]["pinned"]
+            renamed = svc.ok("notes.move", path=inside["moved"][0]["note"]["path"], folder="")
             assert renamed["name"] == "final" and Path(renamed["path"]) == vault / "final.md"
+            assert svc.ok("folders.trash", folder="Term") == {"trashed": 0, "removed": True}
             assert svc.ok("notes.duplicate", path=renamed["path"]) == {"name": "final (copy)"}
             svc.ok("notes.trash", path=renamed["path"])
             trashed = svc.ok("trash.list")

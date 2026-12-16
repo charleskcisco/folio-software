@@ -637,15 +637,65 @@ async function newFolder(parent: string) {
   } catch (e) { fail(e); }
 }
 
+/** Notes inside a folder, at any depth. */
+const notesIn = (folder: string) => S.allNotes.filter((n) => n.name.startsWith(folder + "/"));
+
+async function renameFolder(folder: string) {
+  const leaf = folder.split("/").pop()!;
+  const name = (await prompt("Rename folder", "Name", leaf, "Rename"))?.trim();
+  if (!name || name === leaf) return;
+  // What's open inside is saved first, as for renaming a note.
+  for (const n of notesIn(folder)) {
+    const open = holders(n.path)[0];
+    if (open && !(await saveDoc(open.doc, tabText(open)))) return;
+  }
+  try {
+    const r = await svc.call<{ name: string; moved: { from: string; note: Note }[] }>("folders.rename", { folder, name });
+    for (const m of r.moved) await relocated(m.from, m.note);
+    // Folded folders stay folded under the new name.
+    for (const k of [...closedFolders]) {
+      if (k === folder || k.startsWith(folder + "/")) { setFolderOpen(k, true); setFolderOpen(r.name + k.slice(folder.length), false); }
+    }
+    await refreshList();
+  } catch (e) { fail(e); }
+}
+
+async function trashFolder(folder: string) {
+  const notes = notesIn(folder);
+  const ok = await confirmDialog(
+    notes.length ? `Move “${folder}” and its ${notes.length === 1 ? "note" : `${notes.length} notes`} to the Trash?`
+      : `Remove the empty folder “${folder}”?`,
+    notes.length ? "Notes can be restored from the Trash, to the top level of your notes. "
+      + "Anything in the folder that isn't a note, such as images, stays where it is." : "",
+    notes.length ? "Move to Trash" : "Remove");
+  if (!ok) return;
+  for (const n of notes) {
+    for (const t of [...holders(n.path), ...toolTabs(n.path)]) {
+      const p = paneOf(t);
+      if (p && !(await closeTab(p.tabs.indexOf(t), p))) return;
+    }
+  }
+  try {
+    const r = await svc.call<{ trashed: number; removed: boolean }>("folders.trash", { folder });
+    toast(r.trashed
+      ? `Moved ${r.trashed === 1 ? "1 note" : `${r.trashed} notes`} to the trash.${r.removed ? "" : " The folder stays for the other files in it."}`
+      : `Removed “${folder}”.`);
+    await refreshList();
+  } catch (e) { fail(e); }
+}
+
 function folderMenu(folder: string, e: MouseEvent) {
   e.preventDefault();
   popupMenu([
     { label: "New Folder Inside…", run: () => newFolder(folder) },
+    { label: "Rename…", run: () => renameFolder(folder) },
     "-",
     { label: `Show in ${isMac ? "Finder" : "File Explorer"}`, run: () => {
       const sep = S.vault.includes("\\") ? "\\" : "/";            // Windows' own, for Explorer
       svc.call("files.reveal", { path: S.vault + sep + folder.split("/").join(sep) });
     } },
+    "-",
+    { label: "Move to Trash", run: () => trashFolder(folder) },
   ], e);
 }
 
