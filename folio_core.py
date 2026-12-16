@@ -4293,19 +4293,44 @@ Markdown Cheat Sheet
 Headings
   # H1
   ## H2
-  ### H3
+  ### H3            (down to ###### H6)
 
 Emphasis
   **bold text**
   *italicized text*
+  ***bold and italic***
   ~~strikethrough~~
+
+Dashes
+  1990--1995        en dash (–)
+  a pause---here    em dash (—)
 
 Lists
   - Unordered item
-  1. Ordered item
+      - Nested item  (four spaces in)
+  1. Ordered item    (renumbers itself)
+
+Task List
+  - [x] Done
+  - [ ] Todo
 
 Blockquote
   > blockquote
+  > > nested blockquote
+
+Footnotes
+  Inline.^[The note, written in place.]
+  Numbered.[^1]
+  [^1]: The note, anywhere in the file.
+
+Comments
+  <!-- left out of every export -->
+
+Citations          (needs a bibliography)
+  [@key]
+  [@key, p. 23]
+  [see @key, 23; @other]
+  @key argues...     (author in the text)
 
 Code
   `inline code`
@@ -4319,18 +4344,14 @@ Link & Image
   ![alt text](image.png)
 
 Horizontal Rule
-  ---
+  ---               (on a line of its own)
 
 Table
   | Header | Title |
   | ------ | ----- |
   | Cell   | Cell  |
 
-Footnote
-  Sentence with a footnote.[^1]
-  [^1]: This is the footnote.
-
-Task List
-  - [x] Done
-  - [ ] Todo
+Literal characters (a backslash first)
+  \\*not italic\\*
+  \\[not a citation\\]
 """
