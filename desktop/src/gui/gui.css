@@ -808,3 +808,9 @@ body.gui pre, body.gui code, body.gui .path-text {
 .editor .cm-task.done { background: var(--accent); border-color: var(--accent); }
 .editor .cm-task svg { width: 85%; height: 85%; }
 .editor .cm-task-done { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 70%, transparent); }
+
+/* About, at the foot of Settings. */
+.about { display: flex; align-items: center; gap: 14px; padding: 4px 0 2px; }
+.about-photo { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; flex: none; border: 1px solid var(--line); }
+.about p { margin: 0; line-height: 1.45; color: var(--muted); }
+.about a { color: var(--accent); }

@@ -3,6 +3,8 @@
 // exports is done by Folio's core through `folio --serve` (service.ts), so
 // this and the deck behave identically; this file only draws and asks.
 import { invoke } from "@tauri-apps/api/core";
+import avatarUrl from "../assets/charles.jpg";
+import { version as appVersion } from "../../package.json";
 import { Service, ServiceError, CHANGED_ON_DISK } from "./service";
 import { createEditor, isFromOtherPane, setHideSyntax, withChanges, type Editor } from "./editor";
 import type { EditorView, ViewUpdate } from "@codemirror/view";
@@ -2781,6 +2783,18 @@ function openReleasePage() {
     .then((o) => o.openUrl(update?.url || "https://github.com/charleskcisco/folio-software/releases")).catch(fail);
 }
 
+/** The foot of Settings: who made Folio, and where to support it. */
+function aboutRow(): HTMLElement {
+  const link = el("a", { href: "https://buymeacoffee.com/charlescisco", text: "BMAC", onClick: (e: MouseEvent) => {
+    e.preventDefault();
+    import("@tauri-apps/plugin-opener").then((o) => o.openUrl("https://buymeacoffee.com/charlescisco")).catch(fail);
+  } });
+  return el("div", { class: "about" },
+    el("img", { class: "about-photo", src: avatarUrl, alt: "" }),
+    el("p", {}, `You're using Folio ${appVersion}, an app originally designed for writerdecks and ported to the desktop. `
+      + "If you find it useful and are so inclined, please support development by donating to my ", link, "."));
+}
+
 /** The line at the top of Settings: what's new, or that Folio is current. */
 function updateRow(): HTMLElement {
   if (update) {
@@ -3263,6 +3277,8 @@ async function openSettings() {
     exportFontRow(),
     el("h3", { text: "Hotkeys" }),
     hotkeyRows(),
+    el("h3", { text: "About" }),
+    aboutRow(),
     el("div", { class: "row-btns end" }, el("button", { class: "btn", text: "Done", onClick: () => close() })))));
 }
 
