@@ -2791,7 +2791,7 @@ function aboutRow(): HTMLElement {
   } });
   return el("div", { class: "about" },
     el("img", { class: "about-photo", src: avatarUrl, alt: "" }),
-    el("p", {}, `I'm Charles Cisco, the developer of this application. You're using Folio ${appVersion}, an app originally designed for writerdecks and ported to the desktop. `
+    el("p", {}, `I'm Charles Cisco, the designer of this application. You're using Folio ${appVersion}, an app originally designed for writerdecks and ported to the desktop. `
       + "If you find it useful and are so inclined, please support development by donating to my ", link, "."));
 }
 
