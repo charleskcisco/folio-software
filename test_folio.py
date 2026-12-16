@@ -2304,6 +2304,52 @@ def test_footnote_that_is_only_a_citation():
     print("  footnote that is only a citation OK")
 
 
+def test_folders_and_moving_notes():
+    with tempfile.TemporaryDirectory() as td:
+        storage = VaultStorage(Path(td) / "vault")
+        v = storage.vault_dir
+        a = storage.create_entry("essay")
+        storage.save_entry(a, "text")
+        storage.create_entry("Latin/caesar")
+        (v / "images").mkdir()
+        (v / "images" / "pic.png").write_bytes(b"x")
+        (v / ".obsidian").mkdir()
+        storage.pdf_dir.mkdir(exist_ok=True)
+        # Folders with notes, and empty ones; not images-only, hidden or exports.
+        assert storage.create_folder("History/Greek") == "History/Greek"
+        assert storage.list_folders() == ["History", "History/Greek", "Latin"]
+        for bad in ("", ".hidden", "pdf", "pdf/inner"):
+            try:
+                storage.create_folder(bad)
+                assert False, bad
+            except ValueError:
+                pass
+        try:
+            storage.create_folder("Latin")
+            assert False
+        except FileExistsError:
+            pass
+        # Moving keeps the name and the text; back to the top with "".
+        moved = storage.move_entry(a, "History/Greek")
+        assert moved.name == os.path.join("History", "Greek", "essay")
+        assert moved.path.read_text() == "text" and not (v / "essay.md").exists()
+        back = storage.move_entry(moved, "")
+        assert back.name == "essay" and (v / "essay.md").exists()
+        # Neither a move nor a rename lands on another note.
+        other = storage.create_entry("Latin/essay")
+        storage.save_entry(other, "other")
+        for go in (lambda: storage.move_entry(back, "Latin"),
+                   lambda: storage.rename_entry(back, "Latin/essay")):
+            try:
+                go()
+                assert False
+            except FileExistsError:
+                pass
+        assert (v / "Latin" / "essay.md").read_text() == "other"
+        assert (v / "essay.md").read_text() == "text"
+    print("  folders and moving notes OK")
+
+
 def test_editing_commands():
     c = folio_core
     # Bold: wrap the word at the cursor, unwrap it, or open an empty pair.
@@ -2471,7 +2517,16 @@ def test_service():
             assert svc.ok("notes.pin", path=note["path"], pinned=True) == {"pinned": True}
             assert [n["pinned"] for n in svc.ok("notes.list") if n["name"] == "essay"] == [True]
             renamed = svc.ok("notes.rename", path=note["path"], name="final")
-            assert renamed["name"] == "final"
+            assert renamed["name"] == "final" and renamed["pinned"]       # the pin follows
+            assert svc.call("notes.rename", path=renamed["path"], name="messy")["error"]["code"] == -32003
+            # Folders: made, listed when empty, moved into and out of.
+            assert svc.ok("folders.create", name="Class/Week 1") == {"name": "Class/Week 1"}
+            assert svc.ok("folders.list") == ["Class", "Class/Week 1"]
+            assert svc.call("folders.create", name="Class")["error"]["code"] == -32003
+            inside = svc.ok("notes.move", path=renamed["path"], folder="Class/Week 1")
+            assert inside["name"] == "Class/Week 1/final" and inside["pinned"]
+            renamed = svc.ok("notes.move", path=inside["path"], folder="")
+            assert renamed["name"] == "final" and Path(renamed["path"]) == vault / "final.md"
             assert svc.ok("notes.duplicate", path=renamed["path"]) == {"name": "final (copy)"}
             svc.ok("notes.trash", path=renamed["path"])
             trashed = svc.ok("trash.list")

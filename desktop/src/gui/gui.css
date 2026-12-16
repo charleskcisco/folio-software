@@ -105,6 +105,10 @@ body.mac { --brand-h: calc(48px / var(--zoom, 1)); }
 /* Outlined in a circle, like the count chip, so it reads as a button. */
 .icon-btn.plain.heading-btn { width: 20px; height: 20px; padding: 0; border: 1px solid var(--chip-line); border-radius: 50%; }
 .icon-btn.plain.heading-btn:hover { color: var(--fg); background: var(--sel); }
+.heading-btns { display: inline-flex; gap: 6px; }
+/* Where a dragged note will land. */
+.row.drop-target, .heading.drop-target { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 6px; }
+.heading.drop-target { color: var(--fg); }
 .row {
   display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
   text-align: left; border: 0; border-radius: 6px; padding: 6px 9px; background: transparent;

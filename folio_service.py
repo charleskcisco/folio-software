@@ -214,8 +214,49 @@ class Service:
         return self._note_json(e, self._pinned())
 
     async def notes_rename(self, path, name):
-        e = await asyncio.to_thread(self.storage.rename_entry, self._entry(path), name)
+        old = self._entry(path)
+        try:
+            e = await asyncio.to_thread(self.storage.rename_entry, old, name)
+        except FileExistsError:
+            raise ServiceError(REFUSED, f"There's already a note called “{name}”.")
+        self._carry_pin(old.name, e.name)
         return self._note_json(e, self._pinned())
+
+    async def notes_move(self, path, folder=""):
+        """Move a note into folder ("" for the top level), keeping its name."""
+        old = self._entry(path)
+        try:
+            e = await asyncio.to_thread(self.storage.move_entry, old, folder)
+        except FileExistsError:
+            base = _slashed(old.name).rsplit("/", 1)[-1]
+            raise ServiceError(REFUSED, f"“{folder or 'Notes'}” already has a note called “{base}”.")
+        self._carry_pin(old.name, e.name)
+        return self._note_json(e, self._pinned())
+
+    def _carry_pin(self, old: str, new: str):
+        """A pinned note stays pinned under its new name."""
+        if old == new:
+            return
+        with self._config_lock:
+            cfg = core._load_config()
+            pins = cfg.get("pinned", [])
+            if old in pins:
+                cfg["pinned"] = sorted({new if p == old else p for p in pins})
+                core._save_config(cfg)
+
+    # ── folders ──
+
+    async def folders_list(self):
+        return await asyncio.to_thread(self.storage.list_folders)
+
+    async def folders_create(self, name):
+        try:
+            rel = await asyncio.to_thread(self.storage.create_folder, name)
+        except FileExistsError:
+            raise ServiceError(REFUSED, f"There's already a folder called “{name}”.")
+        except ValueError as e:
+            raise ServiceError(REFUSED, str(e))
+        return {"name": rel}
 
     async def notes_duplicate(self, path):
         return {"name": _slashed(await asyncio.to_thread(

@@ -533,6 +533,30 @@ class VaultStorage:
         else:
             # Has slash — resolve relative to vault root
             new_path = self.vault_dir / f"{new_name}.md"
+        return self._relocate(entry, new_path)
+
+    def move_entry(self, entry: Entry, folder: str) -> Entry:
+        """Move a note into folder (vault-relative, "/" between levels; ""
+        for the top level), keeping its name."""
+        folder = safe_entry_name(folder or "")
+        base = os.path.basename(_win_plain(entry.path)).rsplit(".", 1)[0]
+        new_path = (self.vault_dir / folder if folder else self.vault_dir) / f"{base}.md"
+        return self._relocate(entry, new_path)
+
+    def _relocate(self, entry: Entry, new_path: Path) -> Entry:
+        """Rename or move a note to new_path, with its history. Refuses,
+        with FileExistsError, to land on another note: a file rename on a
+        Mac or Linux replaces what was there without a word."""
+        old = _win_plain(entry.path)
+        if str(old) == str(new_path):
+            return entry
+        if _win_long(new_path).exists():
+            try:
+                same = os.path.samefile(_win_long(old), _win_long(new_path))
+            except OSError:
+                same = False
+            if not same:                 # not just a change of case
+                raise FileExistsError(str(new_path))
         _win_long(new_path.parent).mkdir(parents=True, exist_ok=True)
         _win_long(entry.path).rename(_win_long(new_path))
         if self.history is not None:
@@ -543,6 +567,58 @@ class VaultStorage:
         rel = new_path.relative_to(self.vault_dir).with_suffix("")
         new_path = _win_long(new_path)
         return Entry(path=new_path, name=str(rel), modified=new_path.stat().st_mtime)
+
+    def list_folders(self) -> list[str]:
+        """The folders worth showing, vault-relative with "/": each with a
+        note somewhere inside, and each that is quite empty, as one just
+        made is. A folder of images or other files only is left out, and
+        hidden and export folders are never entered, as the note walk
+        leaves them."""
+        root = str(_win_long(self.vault_dir, force=True))
+        skip = {os.path.normcase(str(_win_long(d, force=True)))
+                for d in (self.pdf_dir, self.docx_dir)}
+        win = sys.platform == "win32"
+        info = {}
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                d for d in dirnames if not d.startswith(".")
+                and os.path.normcase(os.path.join(dirpath, d)) not in skip]
+            rel = os.path.relpath(dirpath, root)
+            files = [n for n in filenames if not n.startswith(".")]
+            notes = any((n.lower() if win else n).endswith(".md") for n in files)
+            kids = [d if rel == os.curdir else os.path.join(rel, d) for d in dirnames]
+            info[rel] = (notes, bool(files), kids)
+        keep = []
+
+        def visit(rel):
+            notes, files, kids = info.get(rel, (False, False, []))
+            below = [visit(k) for k in kids]
+            has_note = notes or any(b[0] for b in below)
+            empty = not files and all(b[1] for b in below)
+            if rel != os.curdir and (has_note or empty):
+                keep.append(rel.replace(os.sep, "/"))
+            return has_note, empty
+
+        visit(os.curdir)
+        return sorted(keep)
+
+    def create_folder(self, name: str) -> str:
+        """Make a folder (vault-relative, "/" between levels) and return
+        its cleaned name. FileExistsError if it is there already;
+        ValueError for a name that would not show."""
+        rel = safe_entry_name(name)
+        if not rel:
+            raise ValueError("A folder needs a name.")
+        if any(p.startswith(".") for p in rel.split("/")):
+            raise ValueError("A folder whose name starts with a dot is hidden.")
+        path = self.vault_dir / rel
+        for d in (self.pdf_dir, self.docx_dir):
+            if path == d or d in path.parents:
+                raise ValueError(f"“{d.name}” is where exports go.")
+        if _win_long(path).exists():
+            raise FileExistsError(rel)
+        _win_long(path).mkdir(parents=True)
+        return rel
 
     def duplicate_entry(self, entry: Entry) -> str:
         """Copy a note to "<name> (copy)", "<name> (copy 2)", ... beside it,

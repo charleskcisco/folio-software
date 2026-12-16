@@ -4575,7 +4575,11 @@ def create_app(storage):
                               initial="", ok_text="Rename")
             new_name = await show_dialog_as_float(state, dlg)
             if new_name:
-                renamed = state.storage.rename_entry(entry, new_name)
+                try:
+                    renamed = state.storage.rename_entry(entry, new_name)
+                except FileExistsError:
+                    show_notification(state, f"There's already a note called '{new_name}'.")
+                    return
                 _tabs_follow_rename(entry.path, renamed)
                 refresh_entries(entry_search.text)
                 update_preview()

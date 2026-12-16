@@ -32,6 +32,7 @@ const S = {
   markdownRef: "",
   notes: [] as Note[],                    // the sidebar's list: filtered while searching
   allNotes: [] as Note[],                 // every note, whatever the search
+  folders: [] as string[],                // every folder worth showing, empty ones too
   query: "",
   view: "empty" as "empty" | "editor",
   detailsOpen: false,
@@ -138,6 +139,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 const ICON = {
   plus: '<path d="M12 5v14M5 12h14"/>',
+  folderPlus: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v6.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/><path d="M12 10.5v5M9.5 13h5"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
@@ -431,12 +433,14 @@ function applyTheme(scheme: string | null) {
 async function refreshList() {
   const query = S.query;
   const titles = S.sidebarLabel === "title";
-  const [all, notes] = await Promise.all([
+  const [all, notes, folders] = await Promise.all([
     svc.call<Note[]>("notes.list", { query: "", titles }),
     query ? svc.call<Note[]>("notes.list", { query, titles }) : null,
+    S.sidebarFolders ? svc.call<string[]>("folders.list").catch(() => S.folders) : S.folders,
   ]);
   if (query !== S.query) return;          // a newer search has started
   S.allNotes = all;
+  S.folders = folders;
   S.notes = notes ?? all;
   renderList();
 }
@@ -455,8 +459,16 @@ function revealInFolders(name: string) {
 }
 
 type FolderNode = { folders: Map<string, FolderNode>; notes: Note[] };
-function folderTree(notes: Note[]): FolderNode {
+function folderTree(notes: Note[], folders: string[] = []): FolderNode {
   const root: FolderNode = { folders: new Map(), notes: [] };
+  // Every folder, so an empty one shows too.
+  for (const f of folders) {
+    let node = root;
+    for (const p of f.split("/")) {
+      if (!node.folders.has(p)) node.folders.set(p, { folders: new Map(), notes: [] });
+      node = node.folders.get(p)!;
+    }
+  }
   for (const n of notes) {
     const parts = n.name.split("/");
     let node = root;
@@ -484,20 +496,28 @@ function renderList() {
     class: "row" + (doc?.path === n.path && S.view === "editor" ? " on" : ""),
     style: depth > 0 ? `padding-left: ${9 + (depth - 1) * 14 + 16}px` : "",
     title: n.name,
-    onClick: (e: MouseEvent) => openNote(n.path, (isMac ? e.metaKey : e.ctrlKey) ? "tab" : "here"),
+    onPointerdown: (e: PointerEvent) => dragNote(n, e),
+    onClick: (e: MouseEvent) => {
+      if (Date.now() - noteDragEnded < 300) return;
+      openNote(n.path, (isMac ? e.metaKey : e.ctrlKey) ? "tab" : "here");
+    },
     onAuxclick: (e: MouseEvent) => { if (e.button === 1) { e.preventDefault(); openNote(n.path, "tab"); } },
     onContextmenu: (e: MouseEvent) => noteMenu(n, e),
   }, el("span", { class: "name", text: label(n, depth >= 0) }), el("span", { class: "date", text: shortDate(n.modified) }));
   if (pinned.length) {
     $list.append(el("div", { class: "heading", text: "Pinned" }), ...pinned.map((n) => row(n)));
   }
-  $list.append(el("div", { class: "heading with-btn" },
+  const foldersShown = !searching && S.sidebarFolders;
+  $list.append(el("div", { class: "heading with-btn", ...(foldersShown ? { "data-folder": "" } : {}) },
     el("span", { text: searching ? "Results" : "Notes" }),
-    el("button", { class: "icon-btn plain heading-btn", "aria-label": "New note", title: `New note (${MOD}N)`,
-      onClick: newNote }, icon("plus", 12))));
-  if (!rest.length) {
+    el("span", { class: "heading-btns" },
+      foldersShown ? el("button", { class: "icon-btn plain heading-btn", "aria-label": "New folder", title: "New folder",
+        onClick: () => newFolder("") }, icon("folderPlus", 12)) : null,
+      el("button", { class: "icon-btn plain heading-btn", "aria-label": "New note", title: `New note (${MOD}N)`,
+        onClick: newNote }, icon("plus", 12)))));
+  if (!rest.length && !(foldersShown && S.folders.length)) {
     $list.append(el("div", { class: "none", text: searching ? `No notes match “${S.query}”.` : "No notes yet." }));
-  } else if (searching || !S.sidebarFolders) {
+  } else if (!foldersShown) {
     $list.append(...rest.map((n) => row(n)));
   } else {
     // Folders first, by name, each collapsible; then the notes at that
@@ -510,16 +530,123 @@ function renderList() {
         const open = !closedFolders.has(full);
         $list.append(el("button", {
           class: "row folder" + (open ? " open" : ""), "aria-expanded": String(open), title: full,
-          style: `padding-left: ${9 + depth * 14}px`,
-          onClick: () => { setFolderOpen(full, !open); renderList(); },
+          style: `padding-left: ${9 + depth * 14}px`, "data-folder": full,
+          onClick: () => { if (Date.now() - noteDragEnded < 300) return; setFolderOpen(full, !open); renderList(); },
+          onContextmenu: (e: MouseEvent) => folderMenu(full, e),
         }, icon("chevron", 12), el("span", { class: "name", text: f }),
            el("span", { class: "date", text: String(countNotes(sub)) })));
         if (open) draw(sub, full, depth + 1);
       }
       for (const n of node.notes) $list.append(row(n, depth));
     };
-    draw(folderTree(rest), "", 0);
+    draw(folderTree(rest, S.folders), "", 0);
   }
+}
+
+// Dragging a note onto a folder moves it there; onto the Notes heading,
+// out to the top level. A closed folder opens when held over.
+let noteDragEnded = 0;
+function dragNote(n: Note, down: PointerEvent) {
+  if (down.button !== 0 || !S.sidebarFolders || S.query.trim()) return;
+  const rowEl = down.currentTarget as HTMLElement;
+  let ghost: HTMLElement | null = null, over: HTMLElement | null = null;
+  let hold = 0, scroll = 0;
+  const from = n.name.includes("/") ? n.name.slice(0, n.name.lastIndexOf("/")) : "";
+  const targetAt = (x: number, y: number): HTMLElement | null => {
+    const t = (document.elementFromPoint(x, y) as HTMLElement | null)?.closest<HTMLElement>("[data-folder]");
+    return t && $list.contains(t) ? t : null;
+  };
+  const setOver = (t: HTMLElement | null) => {
+    if (t === over) return;
+    over?.classList.remove("drop-target");
+    clearTimeout(hold);
+    over = t;
+    if (!t) return;
+    t.classList.add("drop-target");
+    const f = t.dataset.folder!;
+    if (f && closedFolders.has(f)) {
+      hold = window.setTimeout(() => { setFolderOpen(f, true); over = null; renderList(); }, 700);
+    }
+  };
+  const move = (e: PointerEvent) => {
+    if (!ghost) {
+      if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 6) return;
+      ghost = el("div", { class: "tab-ghost", text: n.name.split("/").pop()! });
+      document.body.append(ghost);
+      document.body.classList.add("dragging-tab");
+    }
+    ghost.style.left = `${e.clientX + 12}px`;
+    ghost.style.top = `${e.clientY + 8}px`;
+    // Near the list's top or bottom edge, it scrolls.
+    const r = $list.getBoundingClientRect();
+    clearInterval(scroll);
+    const step = e.clientY < r.top + 28 ? -8 : e.clientY > r.bottom - 28 ? 8 : 0;
+    if (step) scroll = window.setInterval(() => { $list.scrollTop += step; }, 16);
+    setOver(targetAt(e.clientX, e.clientY));
+  };
+  const end = async () => {
+    rowEl.removeEventListener("pointermove", move);
+    rowEl.removeEventListener("pointerup", end);
+    rowEl.removeEventListener("lostpointercapture", end);
+    clearInterval(scroll); clearTimeout(hold);
+    if (!ghost) return;
+    ghost.remove();
+    document.body.classList.remove("dragging-tab");
+    noteDragEnded = Date.now();
+    const to = over?.dataset.folder;
+    over?.classList.remove("drop-target");
+    if (to === undefined || to === from) return;
+    await moveNote(n.path, to);
+  };
+  rowEl.setPointerCapture(down.pointerId);
+  rowEl.addEventListener("pointermove", move);
+  rowEl.addEventListener("pointerup", end);
+  rowEl.addEventListener("lostpointercapture", end);
+}
+
+/** A note has a new path and name: the tabs showing it follow. */
+async function relocated(path: string, n: Note) {
+  const open = holders(path)[0];
+  const tools = toolTabs(path);
+  if (open) {
+    open.doc.path = n.path; open.doc.name = n.name;
+    open.doc.mtime = (await svc.call<{ mtime_ns: string }>("notes.read", { path: n.path })).mtime_ns;
+  }
+  for (const t of tools) { t.doc.path = n.path; t.doc.name = n.name; }
+  if (open || tools.length) { renderCrumb(); renderTabs(); rememberTabs(); }
+}
+
+async function moveNote(path: string, folder: string) {
+  const open = holders(path)[0];
+  if (open && !(await saveDoc(open.doc, tabText(open)))) return;
+  try {
+    const n = await svc.call<Note>("notes.move", { path, folder });
+    await relocated(path, n);
+    if (folder) revealInFolders(n.name);
+    await refreshList();
+  } catch (e) { fail(e); }
+}
+
+async function newFolder(parent: string) {
+  const name = (await prompt(parent ? `New folder in “${parent}”` : "New folder", "Name", "", "Create"))?.trim();
+  if (!name) return;
+  try {
+    const r = await svc.call<{ name: string }>("folders.create", { name: parent ? `${parent}/${name}` : name });
+    revealInFolders(`${r.name}/x`);
+    await refreshList();
+  } catch (e) { fail(e); }
+}
+
+function folderMenu(folder: string, e: MouseEvent) {
+  e.preventDefault();
+  popupMenu([
+    { label: "New Folder Inside…", run: () => newFolder(folder) },
+    "-",
+    { label: `Show in ${isMac ? "Finder" : "File Explorer"}`, run: () => {
+      const sep = S.vault.includes("\\") ? "\\" : "/";            // Windows' own, for Explorer
+      svc.call("files.reveal", { path: S.vault + sep + folder.split("/").join(sep) });
+    } },
+  ], e);
 }
 
 // ── Panes ────────────────────────────────────────────────────────────────
@@ -2440,15 +2567,9 @@ async function renameNote(path: string) {
   if (!name || name === old) return;
   const open = holders(path)[0];
   if (open && !(await saveDoc(open.doc, tabText(open)))) return;
-  const tools = toolTabs(path);
   try {
     const n = await svc.call<Note>("notes.rename", { path, name });
-    if (open) {
-      open.doc.path = n.path; open.doc.name = n.name;
-      open.doc.mtime = (await svc.call<{ mtime_ns: string }>("notes.read", { path: n.path })).mtime_ns;
-    }
-    for (const t of tools) { t.doc.path = n.path; t.doc.name = n.name; }
-    if (open || tools.length) { renderCrumb(); renderTabs(); rememberTabs(); }
+    await relocated(path, n);
     await refreshList();
   } catch (e) { fail(e); }
 }
@@ -3226,7 +3347,7 @@ async function openSettings() {
       S.sidebarFolders, async (on) => {
         S.sidebarFolders = on;
         await setSetting("sidebar_folders", on);
-        renderList();
+        refreshList();
       }), "When on, notes are grouped by folder in the sidebar. Off lists every note newest first."),
     settingRow("Classic writerdeck interface", el("button", { class: "btn quiet small", text: "Switch…", onClick: async () => {
       if (!(await confirmDialog("Switch to the classic writerdeck interface?",
