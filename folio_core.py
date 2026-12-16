@@ -2430,6 +2430,12 @@ def _strip_bib_noise(text: str) -> tuple:
 # case pays nothing at all.
 _PANDOC_RTS = ("+RTS", "-c", "-A2m", "-F1.3", "-RTS")
 
+# Pandoc's Markdown, less its "example lists": with them on, a line that
+# is only "@key." -- a footnote that is just a citation, say -- is read as
+# an empty numbered list item, and the citation vanishes. Nobody writes
+# example lists in Folio.
+_PANDOC_MARKDOWN = "markdown-example_lists"
+
 
 def _rts_rejected(result) -> bool:
     """True if pandoc refused the runtime flags rather than the work."""
@@ -3784,6 +3790,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
                    if bib_src else ""),
                 duration=_PROGRESS_SHOWN)
             pandoc_args = [pandoc, str(body_md)]
+            reader = _PANDOC_MARKDOWN
             # Assigned before the branch, not inside it. The retry
             # below reads this unconditionally, so leaving it to the
             # citing arm made every export *without* a bibliography
@@ -3805,7 +3812,8 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
                 if csl_src:
                     pandoc_args.append(f"--csl={csl_src}")
             else:
-                pandoc_args += ["--from", "markdown-citations"]
+                reader += "-citations"
+            pandoc_args += ["--from", reader]
             # typst-citations, not typst: the Typst writer supports
             # citations natively, and when a writer does, pandoc emits
             # its native form -- #cite(<key>) -- instead of the text
@@ -3921,7 +3929,7 @@ async def export_note(storage, entry, content, export_format, pdf_engine_setting
             ref_doc = await loop.run_in_executor(
                 None, _reference_doc_with_font, ref_doc, export_font, lua_path.parent)
         pandoc_args = [
-            pandoc, str(md_path), "--standalone",
+            pandoc, str(md_path), "--standalone", "--from", _PANDOC_MARKDOWN,
             f"--reference-doc={ref_doc}", f"--lua-filter={lua_path}",
         ]
         if "bibliography" in yaml and not _resolve_bib_path(

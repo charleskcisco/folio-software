@@ -2265,6 +2265,36 @@ def test_export_note():
     print("  export_note OK")
 
 
+def test_footnote_that_is_only_a_citation():
+    import subprocess
+    # "[^1]: @key." used to be read as one of pandoc's example lists: the
+    # footnote became an empty numbered item and the citation vanished,
+    # with or without a bibliography.
+    import asyncio
+    pandoc = detect_pandoc()
+    if not pandoc:
+        return
+    note = "Text.[^1]\n\n[^1]: @jones2019.\n"
+    out = subprocess.run([pandoc, "--from", folio_core._PANDOC_MARKDOWN + "-citations",
+                          "--to", "typst-citations"], input=note,
+                         capture_output=True, text=True).stdout
+    assert "jones2019" in out and "enum" not in out, out
+    with tempfile.TemporaryDirectory() as td:
+        storage = VaultStorage(Path(td) / "vault")
+        (storage.vault_dir / "refs.bib").write_text(
+            "@book{jones2019, author = {Jones, Ann}, title = {A Book},"
+            " publisher = {Press}, year = {2019}}\n")
+        entry = storage.create_entry("cited")
+        text = "---\nbibliography: refs.bib\n---\n\n" + note
+        storage.save_entry(entry, text)
+        notify = lambda message, duration=None: None
+        docx = asyncio.run(folio_core.export_note(storage, entry, text, "docx", "typst", notify))
+        assert docx is not None
+        with zipfile.ZipFile(docx) as z:
+            assert "Jones" in z.read("word/footnotes.xml").decode()
+    print("  footnote that is only a citation OK")
+
+
 def test_editing_commands():
     c = folio_core
     # Bold: wrap the word at the cursor, unwrap it, or open an empty pair.
