@@ -147,6 +147,23 @@ const INLINE_MARKS: Record<string, string> = {
   Strikethrough: "StrikethroughMark", InlineCode: "CodeMark",
 };
 
+// -- and --- show as the en and em dashes an export makes of them.
+class DashWidget extends WidgetType {
+  constructor(readonly em: boolean) { super(); }
+  eq(other: DashWidget) { return other.em === this.em; }
+  toDOM() {
+    const span = document.createElement("span");
+    span.textContent = this.em ? "\u2014" : "\u2013";
+    return span;
+  }
+}
+const enDash = Decoration.replace({ widget: new DashWidget(false) });
+const emDash = Decoration.replace({ widget: new DashWidget(true) });
+const DASHES = /(?<!-)-{2,3}(?!-)/g;
+// Where -- stays as typed: code, tables, rules, comments, links' addresses.
+const LITERAL = new Set(["InlineCode", "FencedCode", "CodeBlock", "Table", "HorizontalRule",
+  "HTMLBlock", "HTMLTag", "Comment", "CommentBlock", "URL", "Autolink", "SetextHeading2"]);
+
 const syntaxPlugin = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
   constructor(view: EditorView) { this.decorations = this.build(view); }
@@ -154,14 +171,16 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
   build(view: EditorView): DecorationSet {
     if (!hideSyntax) return Decoration.none;
     const doc = view.state.doc;
-    const hide: [number, number][] = [];
+    const hide: [number, number, Decoration][] = [];
+    const literal: [number, number][] = [];
     for (const { from, to } of view.visibleRanges) {
       syntaxTree(view.state).iterate({ from, to, enter: (n) => {
+        if (LITERAL.has(n.name)) literal.push([n.from, n.to]);
         const mark = INLINE_MARKS[n.name];
         if (mark) {
           if (touched(view, n.from, n.to)) return false;
           for (let c = n.node.firstChild; c; c = c.nextSibling) {
-            if (c.name === mark) hide.push([c.from, c.to]);
+            if (c.name === mark) hide.push([c.from, c.to, hideMark]);
           }
           return;
         }
@@ -172,20 +191,34 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
             if (c.name !== "HeaderMark") continue;
             // The opening #s take the space after them; closing ones the
             // space before.
-            if (c.from === n.from) hide.push([c.from, Math.min(c.to + 1, line.to)]);
-            else hide.push([Math.max(c.from - 1, line.from), c.to]);
+            if (c.from === n.from) hide.push([c.from, Math.min(c.to + 1, line.to), hideMark]);
+            else hide.push([Math.max(c.from - 1, line.from), c.to, hideMark]);
           }
           return false;
         }
         if (n.name === "FencedCode" || n.name === "CodeBlock" || n.name === "Table") return false;
       } });
     }
+    // The frontmatter's --- fences and anything between them stay as typed.
+    if (doc.lines > 1 && doc.line(1).text === "---") {
+      for (let i = 2; i <= doc.lines; i++) {
+        if (doc.line(i).text === "---") { literal.push([0, doc.line(i).to]); break; }
+      }
+    }
+    for (const { from, to } of view.visibleRanges) {
+      const text = doc.sliceString(from, to);
+      for (const m of text.matchAll(DASHES)) {
+        const f = from + m.index!, t = f + m[0].length;
+        if (literal.some(([a, z]) => f < z && t > a) || touched(view, f, t)) continue;
+        hide.push([f, t, m[0].length === 3 ? emDash : enDash]);
+      }
+    }
     hide.sort((a, b) => a[0] - b[0]);
     const b = new RangeSetBuilder<Decoration>();
     let last = -1;
-    for (const [f, t] of hide) {
+    for (const [f, t, deco] of hide) {
       if (f < last || f >= t) continue;
-      b.add(f, t, hideMark);
+      b.add(f, t, deco);
       last = t;
     }
     return b.finish();
@@ -690,7 +723,7 @@ const listPlugin = ViewPlugin.fromClass(class {
             attributes: { style: `padding-left: ${depth * QUOTE_W}em; background: ${bars.join(", ")}` },
           }));
           const end = line.from + q[0].length;
-          if (!heads.some((h) => h >= line.from && h <= end)) b.add(line.from, end, hideMark);
+          if (hideSyntax && !heads.some((h) => h >= line.from && h <= end)) b.add(line.from, end, hideMark);
           continue;
         }
         const m = LIST_LINE.exec(line.text);
@@ -706,8 +739,9 @@ const listPlugin = ViewPlugin.fromClass(class {
           ...(done ? { class: "cm-task-done" } : {}),
           attributes: { style: `padding-left: ${indentEm}em; text-indent: -${MARKER_W}em` },
         }));
-        // Show the marker (and box) as typed while the cursor is inside it.
-        if (heads.some((h) => h >= line.from && h < taskEnd)) continue;
+        // Show the marker (and box) as typed while the cursor is inside it,
+        // and everywhere when formatting marks are shown.
+        if (!hideSyntax || heads.some((h) => h >= line.from && h < taskEnd)) continue;
         if (task && bullet) {
           b.add(line.from, taskEnd, Decoration.replace({ widget: new TaskWidget(done) }));
           continue;
