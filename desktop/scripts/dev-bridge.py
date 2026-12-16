@@ -25,7 +25,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PORT = 1430
+PORT = int(os.environ.get("FOLIO_DEV_PORT", "1430"))
 ROOT = Path(__file__).resolve().parents[2]
 
 service = subprocess.Popen(

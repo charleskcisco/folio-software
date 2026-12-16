@@ -18,7 +18,8 @@ type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
 /** Inside Tauri, the Rust bridge; in an ordinary browser, during development
  *  only, desktop/scripts/dev-bridge.py on the loopback interface. */
 export const inTauri = "__TAURI_INTERNALS__" in window;
-const DEV_BRIDGE = "http://127.0.0.1:1430";
+// FOLIO_DEV_PORT, read by both, lets two dev setups run side by side.
+const DEV_BRIDGE = `http://127.0.0.1:${import.meta.env.VITE_FOLIO_DEV_PORT || 1430}`;
 
 export class Service {
   private nextId = 0;
