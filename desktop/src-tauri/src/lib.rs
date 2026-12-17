@@ -178,6 +178,7 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
             .with_webview_configuration(wk_config)
             .build()
             .map_err(|e| e.to_string())?;
+        decline_siri_button(&w);
         fit_to_screen(&w);
     }
     #[cfg(not(target_os = "macos"))]
@@ -189,6 +190,44 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
         fit_to_screen(&w);
     }
     Ok(())
+}
+
+/// Keep macOS 27's Siri button off selected text.
+///
+/// writingToolsBehavior = none (above) used to hide it, but on macOS 27
+/// the web view still offers the button (WebKit bug 327446, fixed in
+/// WebKit by Apple but not yet in every macOS). AppKit asks the view
+/// whether to show it through allowsWritingToolsAffordance; wry's web
+/// view class is made to answer no. Only that class changes -- other web
+/// views in the process keep Apple's answer -- and on a macOS that never
+/// asks, the method is simply never called.
+#[cfg(target_os = "macos")]
+fn decline_siri_button(w: &tauri::WebviewWindow) {
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::{msg_send, sel};
+    unsafe extern "C-unwind" fn no(_this: *mut AnyObject, _cmd: Sel) -> Bool {
+        Bool::NO
+    }
+    let _ = w.with_webview(|wv| unsafe {
+        let view = wv.inner() as *mut AnyObject;
+        if view.is_null() {
+            return;
+        }
+        // -class, not object_getClass: the latter can be KVO's private subclass.
+        let cls: *const AnyClass = msg_send![&*view, class];
+        if cls.is_null() {
+            return;
+        }
+        let imp: Imp = std::mem::transmute(
+            no as unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool,
+        );
+        objc2::ffi::class_replaceMethod(
+            cls as *mut AnyClass,
+            sel!(allowsWritingToolsAffordance),
+            imp,
+            b"B@:\0".as_ptr() as *const _,
+        );
+    });
 }
 
 /// Shrink and move a new window so all of it is on its screen's usable
