@@ -2297,6 +2297,8 @@ function commands(): Command[] {
     { id: "spell", label: "Spell check", run: () => openTool("spell") },
     { id: "history", label: "Version history", run: () => openTool("history") },
     { id: "outline", label: "Outline", run: openOutline },
+    { id: "fold-all", label: "Collapse all headings", run: () => cur.editor.foldHeadings(true) },
+    { id: "unfold-all", label: "Expand all headings", run: () => cur.editor.foldHeadings(false) },
     { id: "preview", label: "Preview export", run: () => openTool("preview") },
     { id: "keys", label: "Keybindings", run: showKeyGuide },
     { id: "markdown", label: "Markdown reference", run: showMarkdownRef },

@@ -5,7 +5,7 @@
 // rules (rules.ts, checked against the core), misspelled words are
 // underlined from the core's spell check, and every programmatic change
 // goes through CodeMirror's transactions, so undo covers it.
-import { Annotation, ChangeSet, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Transaction } from "@codemirror/state";
+import { Annotation, ChangeSet, EditorState, type Extension, Prec, RangeSetBuilder, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
   Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate, WidgetType, keymap,
   drawSelection, highlightActiveLine,
@@ -865,6 +865,32 @@ const folding = codeFolding({
   },
 });
 
+/** Right-clicking a heading offers to fold it, or every heading, as
+ *  Word does. Elsewhere the system's own menu (cut, copy, paste) stays. */
+function headingMenu(onMenu: (items: TableMenuItem[], e: MouseEvent) => void): Extension {
+  return EditorView.domEventHandlers({
+    contextmenu(e, view) {
+      const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+      if (pos == null) return false;
+      const line = view.state.doc.lineAt(pos);
+      if (!HEADING.test(line.text)) return false;
+      e.preventDefault();
+      const range = sectionAt(view.state, line.from);
+      const items: TableMenuItem[] = [];
+      if (range) {
+        const folded = !!foldedAt(view.state, range.from);
+        items.push({ label: folded ? "Expand Section" : "Collapse Section", run: () => toggleSection(view, line.from) }, "-");
+      }
+      items.push(
+        { label: "Collapse All Headings", run: () => foldEveryHeading(view, true) },
+        { label: "Expand All Headings", run: () => foldEveryHeading(view, false) },
+      );
+      onMenu(items, e);
+      return true;
+    },
+  });
+}
+
 /** Fold or unfold every heading's section. */
 function foldEveryHeading(view: EditorView, fold: boolean) {
   const effects = [];
@@ -980,7 +1006,7 @@ export function createEditor(parent: HTMLElement, opts: {
    *  copy the change to another showing the same note. */
   onChange: (view: EditorView, u: ViewUpdate) => void;
   keys: { key: string; run: () => void }[];
-  /** Show a table's right-click menu. */
+  /** Show a table's, or a heading's, right-click menu. */
   onTableMenu: (items: TableMenuItem[], e: MouseEvent) => void;
   /** Find a note's image for the editor to draw. */
   resolveImage: ImageResolver;
@@ -994,6 +1020,7 @@ export function createEditor(parent: HTMLElement, opts: {
     // GitHub's flavor, for ~~strikethrough~~, which pandoc reads too.
     markdown({ base: markdownLanguage }),
     tables(opts.onTableMenu),
+    headingMenu(opts.onTableMenu),
     renumberLists,
     syntaxHighlighting(markdownStyle),
     misspelledWords,
