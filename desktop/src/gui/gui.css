@@ -818,3 +818,9 @@ body.gui pre, body.gui code, body.gui .path-text {
 .about-photo { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; flex: none; border: 1px solid var(--line); }
 .about p { margin: 0; line-height: 1.45; color: var(--muted); }
 .about a { color: var(--accent); }
+
+/* A dash in a heading, styled as the heading (see editor.ts's markdownStyle). */
+.editor .cm-dash-h1 { font-size: 1.45em; font-weight: 600; color: var(--heading); }
+.editor .cm-dash-h2 { font-size: 1.25em; font-weight: 600; color: var(--heading); }
+.editor .cm-dash-h3 { font-size: 1.1em; font-weight: 600; color: var(--heading); }
+.editor .cm-dash-h4, .editor .cm-dash-h5, .editor .cm-dash-h6 { font-weight: 600; color: var(--heading); }

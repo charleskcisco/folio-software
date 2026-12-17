@@ -149,16 +149,36 @@ const INLINE_MARKS: Record<string, string> = {
 
 // -- and --- show as the en and em dashes an export makes of them.
 class DashWidget extends WidgetType {
-  constructor(readonly em: boolean) { super(); }
-  eq(other: DashWidget) { return other.em === this.em; }
+  /** level: the heading this dash is in, which styles it as that heading. */
+  constructor(readonly em: boolean, readonly level = 0) { super(); }
+  eq(other: DashWidget) { return other.em === this.em && other.level === this.level; }
   toDOM() {
     const span = document.createElement("span");
     span.textContent = this.em ? "\u2014" : "\u2013";
+    if (this.level) span.className = `cm-dash-h${this.level}`;
     return span;
   }
 }
 const enDash = Decoration.replace({ widget: new DashWidget(false) });
 const emDash = Decoration.replace({ widget: new DashWidget(true) });
+const headingDash = new Map<string, Decoration>();
+/** A dash in a heading is drawn outside the heading's styling (the
+ *  editor doesn't carry a lower-precedence style onto a widget that
+ *  replaces text), so it is given the heading's look itself. */
+function dashAt(state: EditorState, from: number, em: boolean): Decoration {
+  for (let node = syntaxTree(state).resolveInner(from, 1).node; ; ) {
+    const m = /^(?:ATXHeading|SetextHeading)(\d)$/.exec(node.name);
+    if (!m) {
+      if (!node.parent) break;
+      node = node.parent;
+      continue;
+    }
+    const key = `${em}${m[1]}`;
+    if (!headingDash.has(key)) headingDash.set(key, Decoration.replace({ widget: new DashWidget(em, +m[1]) }));
+    return headingDash.get(key)!;
+  }
+  return em ? emDash : enDash;
+}
 const DASHES = /(?<!-)-{2,3}(?!-)/g;
 // Where -- stays as typed: code, tables, rules, comments, links' addresses.
 const LITERAL = new Set(["InlineCode", "FencedCode", "CodeBlock", "Table", "HorizontalRule",
@@ -210,7 +230,7 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
       for (const m of text.matchAll(DASHES)) {
         const f = from + m.index!, t = f + m[0].length;
         if (literal.some(([a, z]) => f < z && t > a) || touched(view, f, t)) continue;
-        hide.push([f, t, m[0].length === 3 ? emDash : enDash]);
+        hide.push([f, t, dashAt(view.state, f, m[0].length === 3)]);
       }
     }
     hide.sort((a, b) => a[0] - b[0]);
