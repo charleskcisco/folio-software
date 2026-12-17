@@ -5,7 +5,7 @@
 // rules (rules.ts, checked against the core), misspelled words are
 // underlined from the core's spell check, and every programmatic change
 // goes through CodeMirror's transactions, so undo covers it.
-import { Annotation, ChangeSet, EditorState, type Extension, Prec, RangeSetBuilder, StateEffect, StateField, Transaction } from "@codemirror/state";
+import { Annotation, ChangeSet, EditorSelection, EditorState, type Extension, Prec, RangeSetBuilder, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
   Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate, WidgetType, keymap,
   drawSelection, highlightActiveLine,
@@ -16,7 +16,7 @@ import {
   foldedRanges, foldKeymap, syntaxTree,
 } from "@codemirror/language";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
+import { searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { listContinuation, renumberEdits } from "./rules";
 import { tables, insertTable, formatInCell, type TableMenuItem } from "./table";
@@ -911,6 +911,25 @@ function headingMenu(onMenu: (items: TableMenuItem[], e: MouseEvent) => void): E
   });
 }
 
+/** Typing a bracket, a quotation mark or a Markdown mark over a selection
+ *  surrounds it instead of replacing it, as in Obsidian; the selection
+ *  stays on the text, so a second mark (say * after *) can follow. */
+const WRAP: Record<string, string> = {
+  "(": ")", "[": "]", "{": "}", '"': '"', "'": "'", "“": "”", "‘": "’",
+  "*": "*", "_": "_", "`": "`", "~": "~", "=": "=",
+};
+const wrapSelection = EditorView.inputHandler.of((view, _from, _to, text) => {
+  const close = WRAP[text];
+  if (!close || view.state.readOnly || view.state.selection.ranges.every((r) => r.empty)) return false;
+  view.dispatch(view.state.changeByRange((r) => r.empty
+    ? { changes: { from: r.from, insert: text }, range: EditorSelection.cursor(r.from + text.length) }
+    : {
+        changes: [{ from: r.from, insert: text }, { from: r.to, insert: close }],
+        range: EditorSelection.range(r.anchor + text.length, r.head + text.length),
+      }), { userEvent: "input.type", scrollIntoView: true });
+  return true;
+});
+
 /** Fold or unfold every heading's section. */
 function foldEveryHeading(view: EditorView, fold: boolean) {
   const effects = [];
@@ -1035,12 +1054,12 @@ export function createEditor(parent: HTMLElement, opts: {
     history(),
     drawSelection(),
     highlightActiveLine(),
-    highlightSelectionMatches(),
     EditorView.lineWrapping,
     // GitHub's flavor, for ~~strikethrough~~, which pandoc reads too.
     markdown({ base: markdownLanguage }),
     tables(opts.onTableMenu),
     headingMenu(opts.onTableMenu),
+    wrapSelection,
     renumberLists,
     syntaxHighlighting(markdownStyle),
     misspelledWords,

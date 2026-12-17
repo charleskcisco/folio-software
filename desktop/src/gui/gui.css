@@ -344,14 +344,15 @@ body.sliding .doc { overflow-x: hidden; }
   font: 19px/1.65 var(--writing-font, "De Gruyter Serif", Georgia, serif);
   overflow: visible;
 }
-.editor .cm-content { padding: 6px 0 40vh; caret-color: var(--accent); min-height: 60vh; }
+.editor .cm-content { padding: 6px 0 40vh; caret-color: var(--fg); min-height: 60vh; }
 .editor .cm-line { padding: 0; }
-.editor .cm-cursor { border-left: 2px solid var(--accent); }
+/* The text's own color and a system caret's width, as in other Mac and
+   Windows editors. */
+.editor .cm-cursor { border-left: 1.5px solid var(--fg); }
 .editor .cm-selectionBackground,
 .editor .cm-focused .cm-selectionBackground,
 .editor .cm-content ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent) !important; }
 .editor .cm-activeLine { background: transparent; }
-.editor .cm-selectionMatch { background: var(--sel); }
 /* The marker sits close to its text, right-aligned in its column, as in
    Obsidian: bullets and "1." alike end just before the item's text. */
 .editor .cm-list-marker {
@@ -580,7 +581,7 @@ body.sliding .doc { overflow-x: hidden; }
 .cm-table { border-collapse: collapse; font: inherit; line-height: 1.45; }
 .cm-table th, .cm-table td {
   border: 1px solid var(--line); padding: 5px 12px; min-width: 3.2em; vertical-align: top;
-  text-align: left; outline: none; white-space: pre-wrap; word-break: break-word; caret-color: var(--accent);
+  text-align: left; outline: none; white-space: pre-wrap; word-break: break-word; caret-color: var(--fg);
 }
 .cm-table th { font-weight: 600; background: var(--panel); }
 .cm-table td.editing, .cm-table th.editing { box-shadow: inset 0 0 0 2px var(--accent); }
