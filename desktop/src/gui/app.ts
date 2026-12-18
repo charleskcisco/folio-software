@@ -2302,6 +2302,9 @@ function commands(): Command[] {
     { id: "preview", label: "Preview export", run: () => openTool("preview") },
     { id: "keys", label: "Keybindings", run: showKeyGuide },
     { id: "markdown", label: "Markdown reference", run: showMarkdownRef },
+    // As the deck's palette has it (^⇧W there; no default key here, where
+    // ⌘⇧W / Ctrl+Shift+W closes the window). Hotkeys can give it one.
+    { id: "count", label: "Toggle count", run: cycleCount },
   ];
 }
 
@@ -3372,8 +3375,7 @@ async function openSettings() {
   const engines: [string, string][] = [["typst", "Typst"]];
   if (S.tools.libreoffice || S.pdfEngine === "libreoffice") engines.push(["libreoffice", "LibreOffice"]);
 
-  const close = overlay(scrollBody(el("div", { class: "dialog wide settings", role: "dialog", "aria-label": "Settings" },
-    el("h2", { text: "Settings" }),
+  const dialog = scrollBody(el("div", { class: "dialog wide settings", role: "dialog", "aria-label": "Settings" },
     updateRow(),
     el("h3", { text: "General" }),
     vaultRow(),
@@ -3452,7 +3454,60 @@ async function openSettings() {
     hotkeyRows(),
     el("h3", { text: "About" }),
     aboutRow(),
-    el("div", { class: "row-btns end" }, el("button", { class: "btn", text: "Done", onClick: () => close() })))));
+    el("div", { class: "row-btns end" }, el("button", { class: "btn", text: "Done", onClick: () => close() }))));
+  const search = settingsSearch(dialog.querySelector(".dialog-body") as HTMLElement);
+  dialog.prepend(el("div", { class: "settings-head" }, el("h2", { text: "Settings" }), search));
+  const close = overlay(dialog);
+  (search.querySelector("input") as HTMLInputElement).focus();
+}
+
+/** Settings' search box: keeps the settings whose name, note or choices
+ *  hold every word typed. A section whose heading matches ("hotkeys",
+ *  "exporting") shows whole, and a heading with nothing left under it
+ *  goes. Escape clears a search before it closes Settings. */
+function settingsSearch(body: HTMLElement): HTMLElement {
+  const input = el("input", { type: "text", placeholder: "Search settings", "aria-label": "Search settings" });
+  const empty = el("p", { class: "muted small settings-empty", text: "No settings match.", hidden: true });
+  body.prepend(empty);
+  const has = (text: string, words: string[]) => {
+    const t = text.toLowerCase();
+    return words.every((w) => t.includes(w));
+  };
+  const apply = () => {
+    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+    let head: HTMLElement | null = null, headMatch = false, shown = 0, inSection = 0;
+    const endSection = () => { if (head) head.hidden = !!words.length && !inSection; };
+    for (const item of Array.from(body.children) as HTMLElement[]) {
+      if (item === empty) continue;
+      if (item.tagName === "H3") {
+        endSection();
+        head = item; headMatch = has(item.textContent ?? "", words); inSection = 0;
+        continue;
+      }
+      if (item.matches(".row-btns.end")) continue;           // Done
+      const rows = item.matches(".setting") ? [item]
+        : Array.from(item.querySelectorAll<HTMLElement>(".setting"));
+      let visible: boolean;
+      if (rows.length) {
+        visible = false;
+        for (const r of rows) {
+          r.hidden = !!words.length && !headMatch && !has(r.textContent ?? "", words);
+          visible ||= !r.hidden;
+        }
+      } else visible = !words.length || headMatch || has(item.textContent ?? "", words);
+      item.hidden = !visible;
+      if (visible) { inSection++; shown++; }
+    }
+    endSection();
+    empty.hidden = !words.length || shown > 0;
+  };
+  input.addEventListener("input", apply);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && input.value) { e.preventDefault(); e.stopPropagation(); input.value = ""; apply(); }
+  });
+  // Hotkeys redraws its rows after a change: search them again.
+  new MutationObserver(() => { if (input.value) apply(); }).observe(body, { childList: true, subtree: true });
+  return el("label", { class: "search" }, icon("search", 15), input);
 }
 
 // ── Closing and quitting: save first ────────────────────────────────────

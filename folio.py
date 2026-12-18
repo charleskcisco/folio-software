@@ -45,7 +45,9 @@ from prompt_toolkit.layout.controls import (
 )
 from prompt_toolkit.layout.dimension import Dimension as D
 from prompt_toolkit.layout.layout import Layout
-from prompt_toolkit.layout.processors import Processor, Transformation
+from prompt_toolkit.layout.processors import (
+    AfterInput, BeforeInput, ConditionalProcessor, Processor, Transformation,
+)
 from prompt_toolkit.lexers import Lexer as PtLexer
 from prompt_toolkit.styles import DynamicStyle, Style as PtStyle
 from prompt_toolkit.utils import get_cwidth
@@ -1933,30 +1935,118 @@ class PowerDialog:
         return self.dialog
 
 
+# Words an Options row answers to beyond its own label, as the desktop's
+# Settings search finds a setting by its note too.
+_OPTION_WORDS = {
+    "vault": "folder notes", "bib": "bibtex zotero", "scheme": "color colour dark light",
+    "font": "text size", "titles": "names", "folders": "group",
+    "width": "column wrap", "autosave": "save", "footnotes": "notes",
+    "spell": "dictionary language spelling", "pdfengine": "typst libreoffice",
+    "exportfont": "pdf docx word", "wifi": "network internet", "trash": "deleted",
+}
+
+
 class OptionsDialog:
     """Options menu (journal screen). Resolves with the chosen setting
     key, or None when dismissed. The caller applies the change and
-    re-opens the dialog so updated values are visible immediately."""
+    re-opens the dialog so updated values are visible immediately.
 
-    def __init__(self, items, initial_index=0):
+    Typing filters it, as the desktop's Settings search does: a row stays
+    if it holds every word typed, and a section whose name matches stays
+    whole. Esc clears a search before it closes Options."""
+
+    def __init__(self, items, initial_index=0, query=""):
         self.future = asyncio.Future()
+        self.all_items = items
         self.list = SelectableList(on_select=self._select)
-        self.list.set_items(items)
-        if items:
-            self.list.selected_index = min(initial_index, len(items) - 1)
+        self.search_buf = Buffer(multiline=False, document=Document(query, len(query)))
+        self._filter()
+        if self.list.items:
+            self.list.selected_index = min(initial_index, len(self.list.items) - 1)
             self.list.snap()
+        self.search_buf.on_text_changed += lambda _b: self._filter(reset=True)
+        # The search takes focus only once typed into, so Options opens
+        # (and re-opens after each change) on the list, as it always has.
+        self._searching = False
 
         @self.list._kb.add("escape", eager=True)
         def _esc(event):
-            self.cancel()
+            if self.search_buf.text:
+                self.search_buf.text = ""
+            else:
+                self.cancel()
 
+        # A letter typed on the list goes to the search.
+        @self.list._kb.add("<any>")
+        def _type(event):
+            ch = event.data
+            if len(ch) == 1 and ch.isprintable():
+                self._searching = True
+                event.app.layout.focus(self.search_window)
+                self.search_buf.insert_text(ch)
+
+        search_kb = KeyBindings()
+
+        @search_kb.add("escape", eager=True)
+        def _search_esc(event):
+            if self.search_buf.text:
+                self.search_buf.text = ""
+                event.app.layout.focus(self.list.window)
+            else:
+                self.cancel()
+
+        @search_kb.add("down")
+        @search_kb.add("enter")
+        def _to_list(event):
+            event.app.layout.focus(self.list.window)
+
+        self.search_window = Window(
+            BufferControl(buffer=self.search_buf, key_bindings=search_kb,
+                          focusable=Condition(lambda: self._searching),
+                          input_processors=[
+                              BeforeInput("Search: ", style="class:hint"),
+                              ConditionalProcessor(
+                                  AfterInput("type to filter", style="class:hint"),
+                                  Condition(lambda: not self.search_buf.text)),
+                          ]),
+            height=1)
         self.dialog = Dialog(
             title="Options",
-            body=HSplit([self.list]),
+            body=HSplit([self.search_window, Window(height=1), self.list]),
             buttons=[Button(text="Close", handler=self.cancel)],
             modal=True,
             width=D(preferred=58, max=72),
         )
+
+    @property
+    def query(self):
+        return self.search_buf.text
+
+    def _filter(self, reset=False):
+        words = self.search_buf.text.lower().split()
+
+        def has(text):
+            t = text.lower()
+            return all(w in t for w in words)
+
+        shown, header, header_match, section = [], None, False, []
+
+        def end_section():
+            if section:
+                shown.extend(([header] if header else []) + section)
+
+        for key, label in self.all_items:
+            if key is None:
+                end_section()
+                header, header_match, section = (key, label), has(label), []
+            elif not words or header_match or has(f"{label} {_OPTION_WORDS.get(key, '')}"):
+                section.append((key, label))
+        end_section()
+        self.list.set_items(shown or [(None, "No options match.")])
+        if reset:
+            self.list.selected_index = 0
+            self.list.snap()
+        get_app().invalidate()
 
     def _select(self, key):
         if not self.future.done():
@@ -3707,11 +3797,16 @@ def create_app(storage):
     # only a deck lists them; in the desktop's classic window it's ^PgUp/Dn.
     _TAB_KEYS = ([("^pg", "Switch tab")] if _is_desktop()
                  else [("^tab", "Switch tab"), ("^1/2", "Go to tab")])
+    # The count's key, like the tab keys, is foot's (a terminal can't tell
+    # Ctrl+Shift+W from ^W), and on the desktop ⌘⇧W closes the window.
+    _COUNT_KEYS = [] if _is_desktop() else [("^⇧w", "Count")]
     _KB_ALL = _keys([
         ("esc", "Folio"), ("^p", "Commands"), ("^q", "Quit"), ("^s", "Save"),
         ("^b", "Bold"), ("^i", "Italic"), ("^k", "Footnote"), ("^/", "Comment"),
         ("^r", "Cite"), ("^f", "Find/Replace"), ("^l", "Outline"), ("^z", "Undo"),
-        ("^y", "Redo"), ("^n", "New note"), ("^o", "Open note"),
+        ("^y", "Redo"),
+    ] + _COUNT_KEYS + [
+        ("^n", "New note"), ("^o", "Open note"),
         ("^t", "Open in tab"), ("^w", "Close tab"),
     ] + _TAB_KEYS)
     _KB_SECTIONS = [
@@ -3719,7 +3814,7 @@ def create_app(storage):
                ("^p", "Commands"), ("^q", "Quit"), ("^s", "Save")]),
         _keys([("^b", "Bold"), ("^i", "Italic"), ("^k", "Footnote"),
                ("^/", "Comment"), ("^r", "Cite"), ("^f", "Find/Replace")]),
-        _keys([("^l", "Outline"), ("^z", "Undo"), ("^y", "Redo")]),
+        _keys([("^l", "Outline"), ("^z", "Undo"), ("^y", "Redo")] + _COUNT_KEYS),
         _keys([("^n", "New note"), ("^o", "Open note"),
                ("^t", "Open in tab"), ("^w", "Close tab")] + _TAB_KEYS),
     ]
@@ -4550,6 +4645,13 @@ def create_app(storage):
     def _(event):
         switch_tab()
 
+    # Ctrl+Shift+W: words, paragraphs, no count, as the palette's Toggle
+    # count does.
+    @kb.add(_KEY_CTRL_SHIFT_W, filter=is_editor & no_float)
+    def _(event):
+        state.show_word_count = (state.show_word_count + 1) % 3
+        event.app.invalidate()
+
     # Ctrl+1 / Ctrl+2: straight to a tab, as ⌘1/⌘2 on the desktop.
     @kb.add(_KEY_CTRL_1, filter=is_editor & no_float)
     @kb.add(_KEY_CTRL_2, filter=is_editor & no_float)
@@ -4755,13 +4857,13 @@ def create_app(storage):
             return
 
         async def _flow():
-            idx = 0
+            idx, query = 0, ""
             while True:
-                dlg = OptionsDialog(_options_items(), idx)
+                dlg = OptionsDialog(_options_items(), idx, query)
                 choice = await show_dialog_as_float(state, dlg)
                 if choice is None:
                     return
-                idx = dlg.list.selected_index
+                idx, query = dlg.list.selected_index, dlg.query
                 if choice == "folders":
                     state.group_folders = not state.group_folders
                     cfg = _load_config()
@@ -5483,7 +5585,7 @@ def create_app(storage):
                     ("Outline", _key("^L"), open_outline),
                     ("Keybindings", _key("^G"), toggle_keybindings),
                     ("Markdown reference", "", cmd_markdown_help),
-                    ("Toggle count", "", cmd_word_count),
+                    ("Toggle count", "" if _is_desktop() else "^⇧W", cmd_word_count),
                 ]
                 if len(state.tabs) > 1:
                     cmds += [("Switch tab", "^PgUp" if _is_desktop()
@@ -6006,9 +6108,11 @@ def renumber_edits(lines, touched):
 # Elsewhere these sequences never arrive and the keys do what they did.
 _KEY_CTRL_TAB, _KEY_CTRL_SHIFT_TAB, _KEY_CTRL_1, _KEY_CTRL_2 = (
     Keys.F21, Keys.F22, Keys.F23, Keys.F24)
+_KEY_CTRL_SHIFT_W = Keys.F20
 ANSI_SEQUENCES.update({
     "\x1b[9;5u": _KEY_CTRL_TAB, "\x1b[9;6u": _KEY_CTRL_SHIFT_TAB,
     "\x1b[49;5u": _KEY_CTRL_1, "\x1b[50;5u": _KEY_CTRL_2,
+    "\x1b[119;6u": _KEY_CTRL_SHIFT_W,
 })
 
 
