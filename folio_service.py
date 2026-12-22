@@ -76,10 +76,13 @@ _SETTINGS = {
     # Both interfaces: ^[inline] footnotes, or [^1] with the note at the end.
     "footnote_style": lambda v: v in core.FOOTNOTE_STYLES,
     # Desktop: which parts of a note hide their Markdown away from the
-    # cursor. hide_syntax, one switch for all four, is what 0.2.13 and
+    # cursor. hide_syntax, one switch for all of them, is what 0.2.13 and
     # earlier saved; it is read when hide_marks isn't there.
     "hide_marks": lambda v: isinstance(v, list) and all(
-        m in ("headings", "body", "footnotes", "comments") for m in v),
+        m in ("headings", "body", "links", "footnotes", "comments") for m in v),
+    # Saved beside hide_marks: tells links left showing on purpose from a
+    # hide_marks that 0.2.14 saved, before links had a switch of their own.
+    "hide_links": lambda v: isinstance(v, bool),
     "hide_syntax": lambda v: isinstance(v, bool),
     "sidebar_folders": lambda v: isinstance(v, bool),
     # Desktop: whether the app asks GitHub for newer releases.

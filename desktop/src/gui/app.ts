@@ -3446,6 +3446,7 @@ async function openSettings() {
     settingRow("Hide formatting marks", multiToggle("Hide formatting marks", [
       ["headings", "Headings", "Hides the # before a heading"],
       ["body", "Body text", "Hides **, * and >, and draws bullets, checkboxes, dashes and images"],
+      ["links", "Links", "Shows a link's words without its address"],
       ["footnotes", "Footnotes", "Shows each footnote as its number"],
       ["comments", "Comments", "Moves comments into the margin"],
     ], S.hiddenMarks, (parts) => {
@@ -3453,6 +3454,7 @@ async function openSettings() {
       setHiddenMarks(parts);
       for (const p of panes) p.editor.refreshSyntax();
       setSetting("hide_marks", parts);
+      setSetting("hide_links", parts.includes("links"));
     }), "Hidden footnotes become numbers, and hidden comments move to the margin. Marks reappear where the cursor is."),
     settingRow("Footnotes", segmented("Footnotes",
       [["inline", "Inline ^[ ]"], ["reference", "Reference [^1]"]], S.footnoteStyle, (v) => {
@@ -3613,6 +3615,11 @@ export async function start() {
   // hide_syntax was one switch for all of them, up to 0.2.13.
   S.hiddenMarks = Array.isArray(cfg.hide_marks) ? MARK_PARTS.filter((m) => cfg.hide_marks.includes(m))
     : cfg.hide_syntax === false ? [] : [...MARK_PARTS];
+  // 0.2.14 saved hide_marks before links had a switch, and hide_links says
+  // the choice was made since. Without it, links hide if anything does.
+  if (typeof cfg.hide_links !== "boolean" && S.hiddenMarks.length) {
+    S.hiddenMarks = MARK_PARTS.filter((m) => m === "links" || S.hiddenMarks.includes(m));
+  }
   setHiddenMarks(S.hiddenMarks);
   S.updateCheck = cfg.update_check !== false;
   applyTheme(cfg.color_scheme);

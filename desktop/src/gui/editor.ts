@@ -100,11 +100,12 @@ const footnotePlugin = ViewPlugin.fromClass(class {
 // off for each part of a note: all are on by default.
 //   headings   the #s, and any marks or dashes in the heading
 //   body       **, *, ~~, `, >, list bullets and boxes, dashes, images
+//   links      only a link's words show, wherever it is
 //   footnotes  shown as their numbers
 //   comments   moved into the margin
 // One setting for every pane: setHiddenMarks, then refresh each editor.
 
-export const MARK_PARTS = ["headings", "body", "footnotes", "comments"] as const;
+export const MARK_PARTS = ["headings", "body", "links", "footnotes", "comments"] as const;
 export type MarkPart = typeof MARK_PARTS[number];
 let hidden = new Set<MarkPart>(MARK_PARTS);
 export function setHiddenMarks(parts: Iterable<MarkPart>) { hidden = new Set(parts); }
@@ -191,13 +192,40 @@ const DASHES = /(?<!-)-{2,3}(?!-)/g;
 const LITERAL = new Set(["InlineCode", "FencedCode", "CodeBlock", "Table", "HorizontalRule",
   "HTMLBlock", "HTMLTag", "Comment", "CommentBlock", "URL", "Autolink", "SetextHeading2"]);
 
+/** What to hide of the links in from..to: [words](address) keeps its words,
+ *  and <address> loses its brackets. Not [words] or [words][label], which
+ *  may be a citation or plain brackets, and not in tables or code. */
+function linkMarks(view: EditorView, from: number, to: number, out: [number, number, Decoration][]) {
+  const doc = view.state.doc;
+  syntaxTree(view.state).iterate({ from, to, enter: (n) => {
+    if (n.name === "FencedCode" || n.name === "CodeBlock" || n.name === "Table") return false;
+    if (n.name !== "Link" && n.name !== "Autolink") return;
+    if (touched(view, n.from, n.to)) return;
+    const marks = n.node.getChildren("LinkMark");
+    if (n.name === "Autolink") {
+      for (const m of marks) out.push([m.from, m.to, hideMark]);
+      return;
+    }
+    // [ ] ( ), and ^[a note](like this) is a footnote, not a link.
+    if (marks.length < 4 || !n.node.getChild("URL")) return;
+    if (doc.sliceString(n.from - 1, n.from) === "^") return;
+    const open = marks[0], close = marks[1];
+    // With no words there would be nothing left to see or click, and the
+    // editor can't hide a line break.
+    if (!doc.sliceString(open.to, close.from).trim()) return;
+    if (doc.sliceString(close.from, n.to).includes("\n")) return;
+    out.push([open.from, open.to, hideMark], [close.from, n.to, hideMark]);
+  } });
+}
+
 const syntaxPlugin = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
   constructor(view: EditorView) { this.decorations = this.build(view); }
   update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
   build(view: EditorView): DecorationSet {
     const inHeadings = hidden.has("headings"), inBody = hidden.has("body");
-    if (!inHeadings && !inBody) return Decoration.none;
+    const inLinks = hidden.has("links");
+    if (!inHeadings && !inBody && !inLinks) return Decoration.none;
     const doc = view.state.doc;
     const headings: [number, number][] = [];
     const inHeading = (p: number) => headings.some(([a, z]) => p >= a && p <= z);
@@ -237,12 +265,14 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
       } });
     }
     // The frontmatter's --- fences and anything between them stay as typed.
+    let body = 0;
     if (doc.lines > 1 && doc.line(1).text === "---") {
       for (let i = 2; i <= doc.lines; i++) {
-        if (doc.line(i).text === "---") { literal.push([0, doc.line(i).to]); break; }
+        if (doc.line(i).text === "---") { body = doc.line(i).to; literal.push([0, body]); break; }
       }
     }
     for (const { from, to } of view.visibleRanges) {
+      if (inLinks && to > body) linkMarks(view, Math.max(from, body), to, hide);
       const text = doc.sliceString(from, to);
       for (const m of text.matchAll(DASHES)) {
         const f = from + m.index!, t = f + m[0].length;

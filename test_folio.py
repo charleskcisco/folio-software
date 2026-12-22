@@ -3229,6 +3229,11 @@ def test_service_note_titles():
             assert svc.call("config.set", key="sidebar_label", value="heading")["error"]["code"] == -32003
             svc.ok("config.set", key="hide_marks", value=["footnotes", "comments"])
             assert svc.ok("config.get")["hide_marks"] == ["footnotes", "comments"]
+            svc.ok("config.set", key="hide_marks", value=["links"])
+            assert svc.ok("config.get")["hide_marks"] == ["links"]
+            svc.ok("config.set", key="hide_links", value=True)
+            assert svc.ok("config.get")["hide_links"] is True
+            assert svc.call("config.set", key="hide_links", value="yes")["error"]["code"] == -32003
             svc.ok("config.set", key="hide_marks", value=[])
             assert svc.ok("config.get")["hide_marks"] == []
             for bad in (["tables"], True, "body"):
