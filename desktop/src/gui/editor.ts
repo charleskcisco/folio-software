@@ -19,6 +19,7 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { listContinuation, renumberEdits } from "./rules";
+import { pasteFormatted } from "./paste";
 import { tables, insertTable, formatInCell, type TableMenuItem } from "./table";
 
 const markdownStyle = HighlightStyle.define([
@@ -1060,6 +1061,7 @@ export function createEditor(parent: HTMLElement, opts: {
     tables(opts.onTableMenu),
     headingMenu(opts.onTableMenu),
     wrapSelection,
+    pasteFormatted,
     renumberLists,
     syntaxHighlighting(markdownStyle),
     misspelledWords,

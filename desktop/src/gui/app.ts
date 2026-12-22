@@ -1414,6 +1414,7 @@ function showKeyGuide() {
     ["Writing", [
       [k("Mod+B"), "Bold"], [k("Mod+I"), "Italic"], ...named(["footnote", "citation"]),
       [k("Mod+Z"), "Undo"], [k(isMac ? "Mod+Shift+Z" : "Mod+Y"), "Redo"],
+      [k("Mod+Shift+V"), "Paste as plain text"],
       [k("Mod+Up") + " " + k("Mod+Down"), "Top / bottom of the note"],
     ]],
     ["The note", [

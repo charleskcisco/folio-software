@@ -192,6 +192,21 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
     Ok(())
 }
 
+/// Paste without formatting: the web view's own command, sent to whichever
+/// field has the keyboard, as the Edit menu's Paste is. (WebView2 does this
+/// for Ctrl+Shift+V by itself.)
+#[cfg(target_os = "macos")]
+fn paste_plain() {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send, sel};
+    let nil: *mut AnyObject = std::ptr::null_mut();
+    // Menu events arrive on the main thread, where AppKit wants this.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: bool = msg_send![&*app, sendAction: sel!(pasteAsPlainText:), to: nil, from: nil];
+    }
+}
+
 /// Keep macOS 27's Siri button off selected text.
 ///
 /// writingToolsBehavior = none (above) used to hide it, but on macOS 27
@@ -529,6 +544,7 @@ fn gui_menu(h: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>
         &P::cut(h, None)?,
         &P::copy(h, None)?,
         &P::paste(h, None)?,
+        &MenuItem::with_id(h, "paste-plain", "Paste as Plain Text", true, Some("CmdOrCtrl+Shift+V"))?,
         &P::select_all(h, None)?,
         &sep()?,
         &item("find", "Find and Replace…", None)?,
@@ -756,6 +772,8 @@ pub fn run() {
             let id = event.id().as_ref();
             if id == "folio-quit" {
                 save_then_quit(app);
+            } else if id == "paste-plain" {
+                paste_plain();
             } else if let Some(command) = id.strip_prefix("m:") {
                 send_menu_command(app, command);
             }

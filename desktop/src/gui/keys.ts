@@ -68,7 +68,7 @@ export function formatCombo(combo: string): string {
  *  can't take them. */
 export const RESERVED = new Set([
   "Mod+P", "Mod+S", "Mod+N", "Mod+,", "Mod+B", "Mod+I", "Mod+Z", "Mod+Shift+Z", "Mod+Y",
-  "Mod+C", "Mod+V", "Mod+X", "Mod+A", "Mod+Q", "Mod+W", "Mod+H", "Mod+M",
+  "Mod+C", "Mod+V", "Mod+Shift+V", "Mod+X", "Mod+A", "Mod+Q", "Mod+W", "Mod+H", "Mod+M",
   "Mod+Alt+H",
   // Tabs and windows.
   "Mod+T", "Mod+O", "Mod+Shift+N", "Mod+Shift+W", "Mod+Shift+[", "Mod+Shift+]",
