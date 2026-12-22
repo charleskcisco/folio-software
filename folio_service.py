@@ -75,7 +75,11 @@ _SETTINGS = {
     "sidebar_label": lambda v: v in ("name", "title"),
     # Both interfaces: ^[inline] footnotes, or [^1] with the note at the end.
     "footnote_style": lambda v: v in core.FOOTNOTE_STYLES,
-    # Desktop: hide **, # and comment marks away from the cursor.
+    # Desktop: which parts of a note hide their Markdown away from the
+    # cursor. hide_syntax, one switch for all four, is what 0.2.13 and
+    # earlier saved; it is read when hide_marks isn't there.
+    "hide_marks": lambda v: isinstance(v, list) and all(
+        m in ("headings", "body", "footnotes", "comments") for m in v),
     "hide_syntax": lambda v: isinstance(v, bool),
     "sidebar_folders": lambda v: isinstance(v, bool),
     # Desktop: whether the app asks GitHub for newer releases.

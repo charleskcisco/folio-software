@@ -3227,6 +3227,12 @@ def test_service_note_titles():
             assert [n["name"] for n in svc.ok("notes.list", query="abolition", titles=True)] == ["2627.h.12.essay"]
             assert "title" not in svc.ok("notes.list")[0]
             assert svc.call("config.set", key="sidebar_label", value="heading")["error"]["code"] == -32003
+            svc.ok("config.set", key="hide_marks", value=["footnotes", "comments"])
+            assert svc.ok("config.get")["hide_marks"] == ["footnotes", "comments"]
+            svc.ok("config.set", key="hide_marks", value=[])
+            assert svc.ok("config.get")["hide_marks"] == []
+            for bad in (["tables"], True, "body"):
+                assert svc.call("config.set", key="hide_marks", value=bad)["error"]["code"] == -32003
         finally:
             svc.close()
 

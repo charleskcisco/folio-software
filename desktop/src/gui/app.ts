@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import avatarUrl from "../assets/charles.jpg";
 import { version as appVersion } from "../../package.json";
 import { Service, ServiceError, CHANGED_ON_DISK } from "./service";
-import { createEditor, isFromOtherPane, setHideSyntax, withChanges, type Editor } from "./editor";
+import { createEditor, isFromOtherPane, setHiddenMarks, withChanges, MARK_PARTS, type MarkPart, type Editor } from "./editor";
 import type { EditorView, ViewUpdate } from "@codemirror/view";
 import type { TableMenuItem } from "./table";
 import { rank } from "./rules";
@@ -55,7 +55,7 @@ const S = {
   sidebarLabel: "name" as "name" | "title",
   sidebarFolders: true,
   footnoteStyle: "inline" as "inline" | "reference",
-  hideSyntax: true,
+  hiddenMarks: [...MARK_PARTS] as MarkPart[],
   updateCheck: true,
 };
 
@@ -3134,6 +3134,23 @@ function segmented<T extends string | number | boolean>(
   return seg;
 }
 
+/** Like segmented, but each part turns on and off by itself. */
+function multiToggle<T extends string>(
+  label: string, options: [T, string, string][], current: T[], onChange: (on: T[]) => void,
+): HTMLElement {
+  const on = new Set(current);
+  const seg = el("div", { class: "seg multi", role: "group", "aria-label": label });
+  for (const [v, text, title] of options) {
+    const b = el("button", { text, title, "aria-pressed": String(on.has(v)), onClick: () => {
+      if (!on.delete(v)) on.add(v);
+      b.setAttribute("aria-pressed", String(on.has(v)));
+      onChange(options.map((o) => o[0]).filter((o) => on.has(o)));
+    } });
+    seg.append(b);
+  }
+  return seg;
+}
+
 function settingRow(label: string, control: HTMLElement, note = ""): HTMLElement {
   return el("div", { class: "setting" },
     el("div", { class: "setting-label" }, label, note ? el("div", { class: "muted small", text: note }) : ""),
@@ -3426,13 +3443,17 @@ async function openSettings() {
         startAutosave();
         setSetting("autosave_secs", S.autosaveSecs);
       }), `The second typing stops, the active note autosaves. ${MOD}S saves manually.`),
-    settingRow("Formatting marks", segmented("Formatting marks",
-      [[true, "Hide"], [false, "Show"]], S.hideSyntax, (on) => {
-        S.hideSyntax = on;
-        setHideSyntax(on);
-        for (const p of panes) p.editor.refreshSyntax();
-        setSetting("hide_syntax", on);
-      }), "Hide keeps **, #, > and the like out of sight except where the cursor is, and moves comments into the margin."),
+    settingRow("Hide formatting marks", multiToggle("Hide formatting marks", [
+      ["headings", "Headings", "Hides the # before a heading"],
+      ["body", "Body text", "Hides **, * and >, and draws bullets, checkboxes, dashes and images"],
+      ["footnotes", "Footnotes", "Shows each footnote as its number"],
+      ["comments", "Comments", "Moves comments into the margin"],
+    ], S.hiddenMarks, (parts) => {
+      S.hiddenMarks = parts;
+      setHiddenMarks(parts);
+      for (const p of panes) p.editor.refreshSyntax();
+      setSetting("hide_marks", parts);
+    }), "Hidden footnotes become numbers, and hidden comments move to the margin. Marks reappear where the cursor is."),
     settingRow("Footnotes", segmented("Footnotes",
       [["inline", "Inline ^[ ]"], ["reference", "Reference [^1]"]], S.footnoteStyle, (v) => {
         S.footnoteStyle = v as "inline" | "reference";
@@ -3589,8 +3610,10 @@ export async function start() {
   S.sidebarLabel = cfg.sidebar_label === "title" ? "title" : "name";
   S.sidebarFolders = cfg.sidebar_folders !== false;
   S.footnoteStyle = cfg.footnote_style === "reference" ? "reference" : "inline";
-  S.hideSyntax = cfg.hide_syntax !== false;
-  setHideSyntax(S.hideSyntax);
+  // hide_syntax was one switch for all of them, up to 0.2.13.
+  S.hiddenMarks = Array.isArray(cfg.hide_marks) ? MARK_PARTS.filter((m) => cfg.hide_marks.includes(m))
+    : cfg.hide_syntax === false ? [] : [...MARK_PARTS];
+  setHiddenMarks(S.hiddenMarks);
   S.updateCheck = cfg.update_check !== false;
   applyTheme(cfg.color_scheme);
   S.font = typeof cfg.editor_font === "string" ? cfg.editor_font : "";

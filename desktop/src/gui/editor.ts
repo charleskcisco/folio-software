@@ -95,13 +95,19 @@ const footnotePlugin = ViewPlugin.fromClass(class {
 }, { decorations: (v) => v.decorations });
 
 // ── Hiding Markdown's marks ──────────────────────────────────────────────
-// With Settings > Editing > Formatting marks on Hide (the default), the
-// **, *, ~~, ` and heading #s are hidden except in the element the cursor
-// is in, as in Obsidian; a comment moves into the margin. One switch for
-// every pane: setHideSyntax, then refresh each editor.
+// Markdown's marks are hidden except in the element the cursor is in, as
+// in Obsidian. Settings > Editing > Hide formatting marks turns that on or
+// off for each part of a note: all are on by default.
+//   headings   the #s, and any marks or dashes in the heading
+//   body       **, *, ~~, `, >, list bullets and boxes, dashes, images
+//   footnotes  shown as their numbers
+//   comments   moved into the margin
+// One setting for every pane: setHiddenMarks, then refresh each editor.
 
-let hideSyntax = true;
-export function setHideSyntax(on: boolean) { hideSyntax = on; }
+export const MARK_PARTS = ["headings", "body", "footnotes", "comments"] as const;
+export type MarkPart = typeof MARK_PARTS[number];
+let hidden = new Set<MarkPart>(MARK_PARTS);
+export function setHiddenMarks(parts: Iterable<MarkPart>) { hidden = new Set(parts); }
 const refreshSyntax = StateEffect.define<null>();
 
 // While the mouse button is down, nothing opens or folds: the text would
@@ -190,8 +196,11 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
   constructor(view: EditorView) { this.decorations = this.build(view); }
   update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
   build(view: EditorView): DecorationSet {
-    if (!hideSyntax) return Decoration.none;
+    const inHeadings = hidden.has("headings"), inBody = hidden.has("body");
+    if (!inHeadings && !inBody) return Decoration.none;
     const doc = view.state.doc;
+    const headings: [number, number][] = [];
+    const inHeading = (p: number) => headings.some(([a, z]) => p >= a && p <= z);
     const hide: [number, number, Decoration][] = [];
     const literal: [number, number][] = [];
     for (const { from, to } of view.visibleRanges) {
@@ -199,15 +208,22 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
         if (LITERAL.has(n.name)) literal.push([n.from, n.to]);
         const mark = INLINE_MARKS[n.name];
         if (mark) {
+          // Headings not hidden were left below, so one here is hidden.
+          if (!inBody && !inHeading(n.from)) return false;
           if (touched(view, n.from, n.to)) return false;
           for (let c = n.node.firstChild; c; c = c.nextSibling) {
             if (c.name === mark) hide.push([c.from, c.to, hideMark]);
           }
           return;
         }
+        if (/^SetextHeading\d$/.test(n.name)) {
+          headings.push([n.from, n.to]);
+          return inHeadings;
+        }
         if (/^ATXHeading\d$/.test(n.name)) {
           const line = doc.lineAt(n.from);
-          if (touched(view, line.from, line.to)) return false;
+          headings.push([line.from, line.to]);
+          if (!inHeadings || touched(view, line.from, line.to)) return false;
           for (let c = n.node.firstChild; c; c = c.nextSibling) {
             if (c.name !== "HeaderMark") continue;
             // The opening #s take the space after them; closing ones the
@@ -215,7 +231,7 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
             if (c.from === n.from) hide.push([c.from, Math.min(c.to + 1, line.to), hideMark]);
             else hide.push([Math.max(c.from - 1, line.from), c.to, hideMark]);
           }
-          return false;
+          return;
         }
         if (n.name === "FencedCode" || n.name === "CodeBlock" || n.name === "Table") return false;
       } });
@@ -231,6 +247,7 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
       for (const m of text.matchAll(DASHES)) {
         const f = from + m.index!, t = f + m[0].length;
         if (literal.some(([a, z]) => f < z && t > a) || touched(view, f, t)) continue;
+        if (!(inHeading(f) ? inHeadings : inBody)) continue;
         hide.push([f, t, dashAt(view.state, f, m[0].length === 3)]);
       }
     }
@@ -248,7 +265,7 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
 
 // ── Comments ─────────────────────────────────────────────────────────────
 // <!-- a comment -->, which exports leave out. Where the cursor is, or with
-// formatting marks shown, it is one quiet box with its <!-- and --> dimmed
+// comments not hidden, it is one quiet box with its <!-- and --> dimmed
 // -- the outermost mark (Prec.highest), so nothing splits it. Elsewhere it
 // becomes a note in the right margin, beside its line, like a comment in
 // Word, with a dot in the text where it sits; with no margin to spare, the
@@ -340,7 +357,7 @@ const commentPlugin = ViewPlugin.fromClass(class {
       const raw = doc.slice(from, to);
       const open = raw.match(/^<!--+/)![0].length;
       const close = raw.match(/-+->$/)![0].length;
-      if (hideSyntax && !raw.includes("\n") && !touched(view, from, to)) {
+      if (hidden.has("comments") && !raw.includes("\n") && !touched(view, from, to)) {
         const { text } = commentParts(raw);
         b.add(from, to, Decoration.replace({ widget: new MarginComment(text, open, to - from) }));
         continue;
@@ -356,7 +373,7 @@ const commentPlugin = ViewPlugin.fromClass(class {
 }, { decorations: (v) => v.decorations });
 
 // ── Footnotes as numbers ─────────────────────────────────────────────────
-// With formatting marks hidden, a footnote away from the cursor shows as
+// With footnotes hidden, one away from the cursor shows as
 // its number, raised, as it will print: ^[an inline note] and a [^label]
 // alike, numbered in order as pandoc numbers them. Hovering shows the
 // note; clicking (or the cursor arriving) opens it for editing.
@@ -481,7 +498,7 @@ const noteNumbers = ViewPlugin.fromClass(class {
   constructor(view: EditorView) { this.decorations = this.build(view); }
   update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
   build(view: EditorView): DecorationSet {
-    if (!hideSyntax) return Decoration.none;
+    if (!hidden.has("footnotes")) return Decoration.none;
     const text = view.state.doc.toString();
     if (this.doc !== view.state.doc) { this.notes = findNotes(text); this.doc = view.state.doc; }
     const comments = commentRanges(text);
@@ -511,7 +528,7 @@ const noteNumbers = ViewPlugin.fromClass(class {
 }, { decorations: (v) => v.decorations });
 
 // ── Images ───────────────────────────────────────────────────────────────
-// With formatting marks hidden, ![alt](picture.png) and ![[picture.png]]
+// With the body's marks hidden, ![alt](picture.png) and ![[picture.png]]
 // show the picture itself; the cursor arriving (or a click) opens the
 // Markdown again. The app finds the file: `resolve` turns a note's image
 // reference into something an <img> can show, or null.
@@ -559,7 +576,7 @@ function imagePlugin(resolve: ImageResolver) {
     constructor(view: EditorView) { this.decorations = this.build(view); }
     update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
     build(view: EditorView): DecorationSet {
-      if (!hideSyntax) return Decoration.none;
+      if (!hidden.has("body")) return Decoration.none;
       const found: { from: number; to: number; src: string; alt: string }[] = [];
       for (const { from, to } of view.visibleRanges) {
         const text = view.state.doc.sliceString(from, to);
@@ -770,7 +787,7 @@ const listPlugin = ViewPlugin.fromClass(class {
             attributes: { style: `padding-left: ${depth * QUOTE_W}em; background: ${bars.join(", ")}` },
           }));
           const end = line.from + q[0].length;
-          if (hideSyntax && !heads.some((h) => h >= line.from && h <= end)) b.add(line.from, end, hideMark);
+          if (hidden.has("body") && !heads.some((h) => h >= line.from && h <= end)) b.add(line.from, end, hideMark);
           continue;
         }
         const m = LIST_LINE.exec(line.text);
@@ -787,8 +804,8 @@ const listPlugin = ViewPlugin.fromClass(class {
           attributes: { style: `padding-left: ${indentEm}em; text-indent: -${MARKER_W}em` },
         }));
         // Show the marker (and box) as typed while the cursor is inside it,
-        // and everywhere when formatting marks are shown.
-        if (!hideSyntax || heads.some((h) => h >= line.from && h < taskEnd)) continue;
+        // and everywhere when the body's marks are shown.
+        if (!hidden.has("body") || heads.some((h) => h >= line.from && h < taskEnd)) continue;
         if (task && bullet) {
           b.add(line.from, taskEnd, Decoration.replace({ widget: new TaskWidget(done) }));
           continue;
@@ -1035,7 +1052,7 @@ export type Editor = {
   newState(text: string): EditorState;
   /** Insert an empty table at the cursor. */
   insertTable(): void;
-  /** Redraw after setHideSyntax. */
+  /** Redraw after setHiddenMarks. */
   refreshSyntax(): void;
   /** Bold or italic in a table cell being edited; false if none is. */
   formatInCell(kind: "bold" | "italic"): boolean;
