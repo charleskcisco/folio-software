@@ -7,6 +7,7 @@
 import { EditorState, StateField, Text, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType, keymap } from "@codemirror/view";
 import { undo, redo } from "@codemirror/commands";
+import { openLink, opensLinks } from "./links";
 
 export type Align = "left" | "center" | "right" | null;
 /** A cell: its trimmed text's place, and the whole span between its pipes. */
@@ -122,6 +123,8 @@ export const NEW_TABLE = formatTable([["", ""], ["", ""]], [null, null]);
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+const CELL_LINK = /\[([^\]]+)\]\(([^)]+)\)/g;
+
 /** A cell's Markdown as it reads, for a cell not being edited. */
 function renderInline(md: string): string {
   return esc(md)
@@ -132,7 +135,7 @@ function renderInline(md: string): string {
     .replace(/(^|[^*\w])\*([^*]+)\*|(^|\W)_([^_]+)_/g, (_m, p1, a, p2, b) => `${p1 ?? p2}<em>${a ?? b}</em>`)
     .replace(/~~([^~]+)~~/g, "<del>$1</del>")
     .replace(/==([^=]+)==/g, "<mark>$1</mark>")
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<span class="cm-table-link">$1</span>');
+    .replace(CELL_LINK, '<span class="cm-table-link">$1</span>');
 }
 
 // A cell to focus once the table it is in has been drawn again: after a
@@ -428,6 +431,27 @@ function wire(view: EditorView, wrap: HTMLElement) {
       if (c < t.cols - 1) go(r, c + 1, false); else if (r < last) go(r + 1, 0, false);
       else { e.preventDefault(); leave(view, t, 1); }
     }
+  });
+
+  // Cmd- or Ctrl-click opens a link, as in the rest of the note, rather
+  // than editing its cell. The address is read from the note.
+  wrap.addEventListener("mousedown", (e) => {
+    const link = (e.target as HTMLElement).closest<HTMLElement>(".cm-table-link");
+    const cell = cellOf(e);
+    if (!link || !cell || e.button !== 0 || e.shiftKey || !opensLinks(e)) return;
+    const { r, c } = pos(cell);
+    const md = tableOf(view, wrap)?.rows[r]?.cells[c]?.text ?? "";
+    const n = [...cell.querySelectorAll(".cm-table-link")].indexOf(link);
+    const address = [...md.matchAll(CELL_LINK)][n]?.[2];
+    if (!address) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openLink(address.replace(/\\\|/g, "|").replace(/\s+["'(].*$/, ""));
+  });
+
+  wrap.addEventListener("mousemove", (e) => {
+    const link = (e.target as HTMLElement).closest<HTMLElement>(".cm-table-link");
+    if (link) link.style.cursor = opensLinks(e) ? "pointer" : "";
   });
 
   wrap.addEventListener("mousedown", (e) => {

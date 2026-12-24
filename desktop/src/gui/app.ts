@@ -11,6 +11,7 @@ import type { EditorView, ViewUpdate } from "@codemirror/view";
 import type { TableMenuItem } from "./table";
 import { rank } from "./rules";
 import { bindable, comboFromEvent, formatCombo, RESERVED } from "./keys";
+import { webAddress } from "./links";
 import type { EditorState } from "@codemirror/state";
 import { applyFont, availableFonts, DEFAULT_FONT, FONTS, installed, stackFor } from "./fonts";
 import "./gui.css";
@@ -714,6 +715,7 @@ const editorOpts = () => ({
   ],
   onTableMenu: (items: TableMenuItem[], e: MouseEvent) => { popupMenu(items, e); },
   resolveImage,
+  onOpenLink: openNoteLink,
 });
 
 // A note's images, found by the core (beside the note, or anywhere in the
@@ -1414,7 +1416,7 @@ function showKeyGuide() {
     ["Writing", [
       [k("Mod+B"), "Bold"], [k("Mod+I"), "Italic"], ...named(["footnote", "citation"]),
       [k("Mod+Z"), "Undo"], [k(isMac ? "Mod+Shift+Z" : "Mod+Y"), "Redo"],
-      [k("Mod+Shift+V"), "Paste as plain text"],
+      [k("Mod+Shift+V"), "Paste as plain text"], [`${MOD}click`, "Open a link"],
       [k("Mod+Up") + " " + k("Mod+Down"), "Top / bottom of the note"],
     ]],
     ["The note", [
@@ -2953,6 +2955,13 @@ function startUpdateChecks() {
   if (!S.updateCheck) { update = null; showUpdate(); return; }
   window.setTimeout(checkForUpdate, 4000);
   updateTimer = window.setInterval(checkForUpdate, 6 * 60 * 60 * 1000);
+}
+
+/** Open a note's link in the browser, or the mail app for an address. */
+function openNoteLink(written: string) {
+  const address = webAddress(written);
+  if (!address) { toast(`Folio opens web and email links only. This one goes to: ${written}`, 6000); return; }
+  import("@tauri-apps/plugin-opener").then((o) => o.openUrl(address)).catch(fail);
 }
 
 function openReleasePage() {

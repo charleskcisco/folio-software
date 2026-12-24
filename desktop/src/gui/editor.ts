@@ -19,6 +19,7 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { listContinuation, renumberEdits } from "./rules";
+import { links, type LinkOpener } from "./links";
 import { pasteFormatted } from "./paste";
 import { tables, insertTable, formatInCell, type TableMenuItem } from "./table";
 
@@ -1097,6 +1098,8 @@ export function createEditor(parent: HTMLElement, opts: {
   onTableMenu: (items: TableMenuItem[], e: MouseEvent) => void;
   /** Find a note's image for the editor to draw. */
   resolveImage: ImageResolver;
+  /** Open a link that was Cmd- or Ctrl-clicked. */
+  onOpenLink: LinkOpener;
 }): Editor {
   const extensions = () => [
     history(),
@@ -1105,6 +1108,7 @@ export function createEditor(parent: HTMLElement, opts: {
     EditorView.lineWrapping,
     // GitHub's flavor, for ~~strikethrough~~, which pandoc reads too.
     markdown({ base: markdownLanguage }),
+    links(opts.onOpenLink),
     tables(opts.onTableMenu),
     headingMenu(opts.onTableMenu),
     wrapSelection,

@@ -358,6 +358,8 @@ body.sliding .doc { overflow-x: hidden; }
 .editor .cm-cursor { border-left: 1.5px solid var(--fg); }
 .editor .cm-selectionBackground,
 .editor .cm-focused .cm-selectionBackground,
+/* Over a link with Cmd (Ctrl) held, when a click opens it. */
+.editor .cm-editor[data-over-link] .cm-content { cursor: pointer; }
 .editor .cm-content ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent) !important; }
 .editor .cm-activeLine { background: transparent; }
 /* The marker sits close to its text, right-aligned in its column, as in
