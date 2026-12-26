@@ -75,9 +75,13 @@ _SETTINGS = {
     "sidebar_label": lambda v: v in ("name", "title"),
     # Both interfaces: ^[inline] footnotes, or [^1] with the note at the end.
     "footnote_style": lambda v: v in core.FOOTNOTE_STYLES,
-    # Desktop: which parts of a note hide their Markdown away from the
-    # cursor. hide_syntax, one switch for all of them, is what 0.2.13 and
-    # earlier saved; it is read when hide_marks isn't there.
+    # Desktop: how much of a note's Markdown shows away from the cursor,
+    # and what Mixed shows. Cohere has the same levels and parts.
+    "markdown_level": lambda v: v in ("minimal", "mixed", "maximal"),
+    "markdown_shown": lambda v: isinstance(v, list) and all(
+        m in ("headings", "lists", "boxes", "text", "links", "footnotes", "comments") for m in v),
+    # What came before, read when markdown_level isn't there: hide_marks, a
+    # list of the parts to hide, and until 0.2.13 hide_syntax, one switch.
     "hide_marks": lambda v: isinstance(v, list) and all(
         m in ("headings", "body", "links", "footnotes", "comments") for m in v),
     # Saved beside hide_marks: tells links left showing on purpose from a

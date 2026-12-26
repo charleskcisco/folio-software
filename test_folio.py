@@ -3227,6 +3227,15 @@ def test_service_note_titles():
             assert [n["name"] for n in svc.ok("notes.list", query="abolition", titles=True)] == ["2627.h.12.essay"]
             assert "title" not in svc.ok("notes.list")[0]
             assert svc.call("config.set", key="sidebar_label", value="heading")["error"]["code"] == -32003
+            for level in ("minimal", "mixed", "maximal"):
+                svc.ok("config.set", key="markdown_level", value=level)
+                assert svc.ok("config.get")["markdown_level"] == level
+            for shown in ([], ["headings", "boxes"], ["lists", "text", "links", "footnotes", "comments"]):
+                svc.ok("config.set", key="markdown_shown", value=shown)
+                assert svc.ok("config.get")["markdown_shown"] == shown
+            for key, bad in (("markdown_level", "medium"), ("markdown_level", True),
+                             ("markdown_shown", ["body"]), ("markdown_shown", "headings")):
+                assert svc.call("config.set", key=key, value=bad)["error"]["code"] == -32003
             svc.ok("config.set", key="hide_marks", value=["footnotes", "comments"])
             assert svc.ok("config.get")["hide_marks"] == ["footnotes", "comments"]
             svc.ok("config.set", key="hide_marks", value=["links"])

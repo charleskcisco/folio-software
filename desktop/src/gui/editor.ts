@@ -21,7 +21,7 @@ import { tags as t } from "@lezer/highlight";
 import { listContinuation, renumberEdits } from "./rules";
 import { links, type LinkOpener } from "./links";
 import { pasteFormatted } from "./paste";
-import { tables, insertTable, formatInCell, type TableMenuItem } from "./table";
+import { tables, insertTable, formatInCell, redrawTables, setTablesTyped, type TableMenuItem } from "./table";
 
 const markdownStyle = HighlightStyle.define([
   // Headings in the terminal's heading colour, as everywhere else.
@@ -97,19 +97,28 @@ const footnotePlugin = ViewPlugin.fromClass(class {
 
 // ── Hiding Markdown's marks ──────────────────────────────────────────────
 // Markdown's marks are hidden except in the element the cursor is in, as
-// in Obsidian. Settings > Editing > Hide formatting marks turns that on or
-// off for each part of a note: all are on by default.
-//   headings   the #s, and any marks or dashes in the heading
-//   body       **, *, ~~, `, >, list bullets and boxes, dashes, images
-//   links      only a link's words show, wherever it is
+// in Obsidian. How much of it shows is Settings > Editing > Markdown:
+// Minimal hides every part below, Maximal shows every part, and Mixed
+// shows the ones picked. Cohere has the same three levels and the same
+// seven parts, by the same names: a change here belongs there too.
+//   headings   the #s before a heading
+//   lists      list bullets, and the > of a quote
+//   boxes      - [ ], drawn as a box when hidden; it ticks either way
+//   text       **, *, ~~ and `, and -- as the dash it stands for
+//   links      a link's address, and a picture's
 //   footnotes  shown as their numbers
 //   comments   moved into the margin
-// One setting for every pane: setHiddenMarks, then refresh each editor.
+// Tables are typed out only when everything else is.
+// One setting for every pane: setShownMarks, then refresh each editor.
 
-export const MARK_PARTS = ["headings", "body", "links", "footnotes", "comments"] as const;
+export const MARK_PARTS = ["headings", "lists", "boxes", "text", "links", "footnotes", "comments"] as const;
 export type MarkPart = typeof MARK_PARTS[number];
 let hidden = new Set<MarkPart>(MARK_PARTS);
-export function setHiddenMarks(parts: Iterable<MarkPart>) { hidden = new Set(parts); }
+export function setShownMarks(shown: Iterable<MarkPart>) {
+  const on = new Set(shown);
+  hidden = new Set(MARK_PARTS.filter((p) => !on.has(p)));
+  setTablesTyped(hidden.size === 0);
+}
 const refreshSyntax = StateEffect.define<null>();
 
 // While the mouse button is down, nothing opens or folds: the text would
@@ -224,12 +233,10 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
   constructor(view: EditorView) { this.decorations = this.build(view); }
   update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
   build(view: EditorView): DecorationSet {
-    const inHeadings = hidden.has("headings"), inBody = hidden.has("body");
+    const inHeadings = hidden.has("headings"), inText = hidden.has("text");
     const inLinks = hidden.has("links");
-    if (!inHeadings && !inBody && !inLinks) return Decoration.none;
+    if (!inHeadings && !inText && !inLinks) return Decoration.none;
     const doc = view.state.doc;
-    const headings: [number, number][] = [];
-    const inHeading = (p: number) => headings.some(([a, z]) => p >= a && p <= z);
     const hide: [number, number, Decoration][] = [];
     const literal: [number, number][] = [];
     for (const { from, to } of view.visibleRanges) {
@@ -237,22 +244,16 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
         if (LITERAL.has(n.name)) literal.push([n.from, n.to]);
         const mark = INLINE_MARKS[n.name];
         if (mark) {
-          // Headings not hidden were left below, so one here is hidden.
-          if (!inBody && !inHeading(n.from)) return false;
-          if (touched(view, n.from, n.to)) return false;
+          if (!inText || touched(view, n.from, n.to)) return false;
           for (let c = n.node.firstChild; c; c = c.nextSibling) {
             if (c.name === mark) hide.push([c.from, c.to, hideMark]);
           }
           return;
         }
-        if (/^SetextHeading\d$/.test(n.name)) {
-          headings.push([n.from, n.to]);
-          return inHeadings;
-        }
         if (/^ATXHeading\d$/.test(n.name)) {
           const line = doc.lineAt(n.from);
-          headings.push([line.from, line.to]);
-          if (!inHeadings || touched(view, line.from, line.to)) return false;
+          // Bold inside the heading is still looked at, below it.
+          if (!inHeadings || touched(view, line.from, line.to)) return;
           for (let c = n.node.firstChild; c; c = c.nextSibling) {
             if (c.name !== "HeaderMark") continue;
             // The opening #s take the space after them; closing ones the
@@ -274,11 +275,11 @@ const syntaxPlugin = ViewPlugin.fromClass(class {
     }
     for (const { from, to } of view.visibleRanges) {
       if (inLinks && to > body) linkMarks(view, Math.max(from, body), to, hide);
+      if (!inText) continue;
       const text = doc.sliceString(from, to);
       for (const m of text.matchAll(DASHES)) {
         const f = from + m.index!, t = f + m[0].length;
         if (literal.some(([a, z]) => f < z && t > a) || touched(view, f, t)) continue;
-        if (!(inHeading(f) ? inHeadings : inBody)) continue;
         hide.push([f, t, dashAt(view.state, f, m[0].length === 3)]);
       }
     }
@@ -559,8 +560,7 @@ const noteNumbers = ViewPlugin.fromClass(class {
 }, { decorations: (v) => v.decorations });
 
 // ── Images ───────────────────────────────────────────────────────────────
-// With the body's marks hidden, ![alt](picture.png) and ![[picture.png]]
-// show the picture itself; the cursor arriving (or a click) opens the
+// With links hidden, ![alt](picture.png) and ![[picture.png]] show the picture itself; the cursor arriving (or a click) opens the
 // Markdown again. The app finds the file: `resolve` turns a note's image
 // reference into something an <img> can show, or null.
 
@@ -607,7 +607,7 @@ function imagePlugin(resolve: ImageResolver) {
     constructor(view: EditorView) { this.decorations = this.build(view); }
     update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
     build(view: EditorView): DecorationSet {
-      if (!hidden.has("body")) return Decoration.none;
+      if (!hidden.has("links")) return Decoration.none;
       const found: { from: number; to: number; src: string; alt: string }[] = [];
       for (const { from, to } of view.visibleRanges) {
         const text = view.state.doc.sliceString(from, to);
@@ -818,7 +818,7 @@ const listPlugin = ViewPlugin.fromClass(class {
             attributes: { style: `padding-left: ${depth * QUOTE_W}em; background: ${bars.join(", ")}` },
           }));
           const end = line.from + q[0].length;
-          if (hidden.has("body") && !heads.some((h) => h >= line.from && h <= end)) b.add(line.from, end, hideMark);
+          if (hidden.has("lists") && !heads.some((h) => h >= line.from && h <= end)) b.add(line.from, end, hideMark);
           continue;
         }
         const m = LIST_LINE.exec(line.text);
@@ -834,15 +834,15 @@ const listPlugin = ViewPlugin.fromClass(class {
           ...(done ? { class: "cm-task-done" } : {}),
           attributes: { style: `padding-left: ${indentEm}em; text-indent: -${MARKER_W}em` },
         }));
-        // Show the marker (and box) as typed while the cursor is inside it,
-        // and everywhere when the body's marks are shown.
-        if (!hidden.has("body") || heads.some((h) => h >= line.from && h < taskEnd)) continue;
+        // Show the marker (and box) as typed while the cursor is inside it.
+        // A box takes its bullet with it, typed or drawn.
+        if (heads.some((h) => h >= line.from && h < taskEnd)) continue;
         if (task && bullet) {
-          b.add(line.from, taskEnd, Decoration.replace({ widget: new TaskWidget(done) }));
+          if (hidden.has("boxes")) b.add(line.from, taskEnd, Decoration.replace({ widget: new TaskWidget(done) }));
           continue;
         }
-        b.add(line.from, end, Decoration.replace({ widget: new BulletWidget(marker, bullet) }));
-        if (task) b.add(end, taskEnd, Decoration.replace({ widget: new TaskWidget(done) }));
+        if (hidden.has("lists")) b.add(line.from, end, Decoration.replace({ widget: new BulletWidget(marker, bullet) }));
+        if (task && hidden.has("boxes")) b.add(end, taskEnd, Decoration.replace({ widget: new TaskWidget(done) }));
       }
     }
     return b.finish();
@@ -851,6 +851,41 @@ const listPlugin = ViewPlugin.fromClass(class {
   decorations: (v) => v.decorations,
   // The drawn marker is one unit: arrows and backspace step over it whole.
   provide: (p) => EditorView.atomicRanges.of((view) => view.plugin(p)?.decorations ?? Decoration.none),
+});
+
+// A box that is typed out still ticks on a click, on its brackets or
+// between them: a list is for ticking, however much Markdown shows.
+const typedBox = Decoration.mark({ class: "cm-task-typed" });
+const typedBoxes = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(view: EditorView) { this.decorations = this.build(view); }
+  update(u: ViewUpdate) { if (redraw(u)) this.decorations = this.build(u.view); }
+  build(view: EditorView): DecorationSet {
+    if (hidden.has("boxes")) return Decoration.none;
+    const b = new RangeSetBuilder<Decoration>();
+    for (const { from, to } of view.visibleRanges) {
+      for (let pos = from; pos <= to;) {
+        const line = view.state.doc.lineAt(pos);
+        pos = line.to + 1;
+        const m = LIST_LINE.exec(line.text);
+        if (!m || !TASK.test(line.text.slice(m[0].length))) continue;
+        const at = line.from + m[0].length;
+        b.add(at, at + 3, typedBox);
+      }
+    }
+    return b.finish();
+  }
+}, {
+  decorations: (v) => v.decorations,
+  eventHandlers: {
+    mousedown(e, view) {
+      const box = e.target instanceof Element && e.target.closest(".cm-task-typed");
+      if (!box || e.button !== 0 || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) return false;
+      e.preventDefault();
+      toggleTask(view, view.posAtDOM(box));
+      return true;
+    },
+  },
 });
 
 // ── Collapsible headings ────────────────────────────────────────────────
@@ -1083,7 +1118,7 @@ export type Editor = {
   newState(text: string): EditorState;
   /** Insert an empty table at the cursor. */
   insertTable(): void;
-  /** Redraw after setHiddenMarks. */
+  /** Redraw after setShownMarks. */
   refreshSyntax(): void;
   /** Bold or italic in a table cell being edited; false if none is. */
   formatInCell(kind: "bold" | "italic"): boolean;
@@ -1125,6 +1160,7 @@ export function createEditor(parent: HTMLElement, opts: {
     imagePlugin(opts.resolveImage),
     marginRoom,
     listPlugin,
+    typedBoxes,
     folding,
     headingFoldPlugin,
     // Highest: lang-markdown adds its own Enter (insertNewlineContinueMarkup)
@@ -1191,10 +1227,14 @@ export function createEditor(parent: HTMLElement, opts: {
     },
     foldHeadings: (fold) => foldEveryHeading(view, fold),
     saveState: () => view.state,
-    restoreState: (state) => view.setState(state),
+    restoreState(state) {
+      view.setState(state);
+      // The setting may have changed while this tab was put aside.
+      view.dispatch({ effects: redrawTables.of(null) });
+    },
     newState: (text) => EditorState.create({ doc: text, extensions: extensions() }),
     insertTable: () => insertTable(view),
-    refreshSyntax: () => view.dispatch({ effects: refreshSyntax.of(null) }),
+    refreshSyntax: () => view.dispatch({ effects: [refreshSyntax.of(null), redrawTables.of(null)] }),
     formatInCell,
   };
   return ed;

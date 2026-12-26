@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import avatarUrl from "../assets/charles.jpg";
 import { version as appVersion } from "../../package.json";
 import { Service, ServiceError, CHANGED_ON_DISK } from "./service";
-import { createEditor, isFromOtherPane, setHiddenMarks, withChanges, MARK_PARTS, type MarkPart, type Editor } from "./editor";
+import { createEditor, isFromOtherPane, setShownMarks, withChanges, MARK_PARTS, type MarkPart, type Editor } from "./editor";
 import type { EditorView, ViewUpdate } from "@codemirror/view";
 import type { TableMenuItem } from "./table";
 import { rank } from "./rules";
@@ -56,7 +56,9 @@ const S = {
   sidebarLabel: "name" as "name" | "title",
   sidebarFolders: true,
   footnoteStyle: "inline" as "inline" | "reference",
-  hiddenMarks: [...MARK_PARTS] as MarkPart[],
+  markdownLevel: "minimal" as MarkdownLevel,
+  /** What Mixed shows. Kept while another level is chosen. */
+  markdownShown: ["headings"] as MarkPart[],
   updateCheck: true,
 };
 
@@ -3143,6 +3145,65 @@ function segmented<T extends string | number | boolean>(
   return seg;
 }
 
+type MarkdownLevel = "minimal" | "mixed" | "maximal";
+
+/** The parts of a note whose Markdown shows, at the level chosen. */
+function shownMarks(): MarkPart[] {
+  return S.markdownLevel === "maximal" ? [...MARK_PARTS] : S.markdownLevel === "mixed" ? S.markdownShown : [];
+}
+
+/** The level saved, and what Mixed shows. Up to 0.2.14 the parts to hide
+ *  were saved instead, fewer of them: hiding all is Minimal, hiding none
+ *  is Maximal, and anything between is Mixed with the same things showing. */
+function savedMarkdown(cfg: any): [MarkdownLevel, MarkPart[]] {
+  const picked = Array.isArray(cfg.markdown_shown)
+    ? MARK_PARTS.filter((m) => cfg.markdown_shown.includes(m)) : ["headings"] as MarkPart[];
+  if (["minimal", "mixed", "maximal"].includes(cfg.markdown_level)) return [cfg.markdown_level, picked];
+  if (!Array.isArray(cfg.hide_marks)) return [cfg.hide_syntax === false ? "maximal" : "minimal", picked];
+  const hid = new Set<string>(cfg.hide_marks);
+  if (!hid.size) return ["maximal", picked];
+  // Links hid with the rest before they had a switch of their own.
+  if (typeof cfg.hide_links !== "boolean") hid.add("links");
+  if (hid.has("body")) for (const m of ["lists", "boxes", "text"]) hid.add(m);
+  const shown = MARK_PARTS.filter((m) => !hid.has(m));
+  return shown.length ? ["mixed", shown] : ["minimal", picked];
+}
+
+/** How much Markdown shows, and Mixed's own switches while it is chosen. */
+function markdownRows(): HTMLElement[] {
+  const apply = () => {
+    setShownMarks(shownMarks());
+    for (const p of panes) p.editor.refreshSyntax();
+  };
+  const parts = settingRow("Show in Mixed", multiToggle("Show in Mixed", [
+    ["headings", "Headings", "The # before a heading"],
+    ["lists", "Bullets and quotes", "The - before a bullet and the > before a quote"],
+    ["boxes", "Checkboxes", "- [ ] in place of a drawn box. It ticks either way"],
+    ["text", "Bold and italics", "** and *, along with ~~, ` and --"],
+    ["links", "Links and images", "Addresses, along with the words"],
+    ["footnotes", "Footnotes", "The note itself in place of its number"],
+    ["comments", "Comments", "Comments where they were typed, not in the margin"],
+  ], S.markdownShown, (shown) => {
+    S.markdownShown = shown;
+    apply();
+    setSetting("markdown_shown", shown);
+  }));
+  // A class, not hidden: the settings search turns hidden on and off.
+  const showParts = () => {
+    parts.classList.toggle("off", S.markdownLevel !== "mixed");
+    parts.hidden = false;
+  };
+  showParts();
+  return [settingRow("Markdown", segmented("Markdown",
+    [["minimal", "Minimal"], ["mixed", "Mixed"], ["maximal", "Maximal"]], S.markdownLevel, (level) => {
+      S.markdownLevel = level as MarkdownLevel;
+      showParts();
+      apply();
+      setSetting("markdown_level", level);
+      if (level === "mixed") setSetting("markdown_shown", S.markdownShown);
+    }), "Minimal hides its marks except where the cursor is. Maximal shows them all. Mixed shows the ones you pick."), parts];
+}
+
 /** Like segmented, but each part turns on and off by itself. */
 function multiToggle<T extends string>(
   label: string, options: [T, string, string][], current: T[], onChange: (on: T[]) => void,
@@ -3452,19 +3513,7 @@ async function openSettings() {
         startAutosave();
         setSetting("autosave_secs", S.autosaveSecs);
       }), `The second typing stops, the active note autosaves. ${MOD}S saves manually.`),
-    settingRow("Hide formatting marks", multiToggle("Hide formatting marks", [
-      ["headings", "Headings", "Hides the # before a heading"],
-      ["body", "Body text", "Hides **, * and >, and draws bullets, checkboxes, dashes and images"],
-      ["links", "Links", "Shows a link's words without its address"],
-      ["footnotes", "Footnotes", "Shows each footnote as its number"],
-      ["comments", "Comments", "Moves comments into the margin"],
-    ], S.hiddenMarks, (parts) => {
-      S.hiddenMarks = parts;
-      setHiddenMarks(parts);
-      for (const p of panes) p.editor.refreshSyntax();
-      setSetting("hide_marks", parts);
-      setSetting("hide_links", parts.includes("links"));
-    }), "Hidden footnotes become numbers, and hidden comments move to the margin. Marks reappear where the cursor is."),
+    ...markdownRows(),
     settingRow("Footnotes", segmented("Footnotes",
       [["inline", "Inline ^[ ]"], ["reference", "Reference [^1]"]], S.footnoteStyle, (v) => {
         S.footnoteStyle = v as "inline" | "reference";
@@ -3524,7 +3573,7 @@ function settingsSearch(body: HTMLElement): HTMLElement {
       if (rows.length) {
         visible = false;
         for (const r of rows) {
-          r.hidden = !!words.length && !headMatch && !has(r.textContent ?? "", words);
+          r.hidden = r.classList.contains("off") || !!words.length && !headMatch && !has(r.textContent ?? "", words);
           visible ||= !r.hidden;
         }
       } else visible = !words.length || headMatch || has(item.textContent ?? "", words);
@@ -3621,15 +3670,8 @@ export async function start() {
   S.sidebarLabel = cfg.sidebar_label === "title" ? "title" : "name";
   S.sidebarFolders = cfg.sidebar_folders !== false;
   S.footnoteStyle = cfg.footnote_style === "reference" ? "reference" : "inline";
-  // hide_syntax was one switch for all of them, up to 0.2.13.
-  S.hiddenMarks = Array.isArray(cfg.hide_marks) ? MARK_PARTS.filter((m) => cfg.hide_marks.includes(m))
-    : cfg.hide_syntax === false ? [] : [...MARK_PARTS];
-  // 0.2.14 saved hide_marks before links had a switch, and hide_links says
-  // the choice was made since. Without it, links hide if anything does.
-  if (typeof cfg.hide_links !== "boolean" && S.hiddenMarks.length) {
-    S.hiddenMarks = MARK_PARTS.filter((m) => m === "links" || S.hiddenMarks.includes(m));
-  }
-  setHiddenMarks(S.hiddenMarks);
+  [S.markdownLevel, S.markdownShown] = savedMarkdown(cfg);
+  setShownMarks(shownMarks());
   S.updateCheck = cfg.update_check !== false;
   applyTheme(cfg.color_scheme);
   S.font = typeof cfg.editor_font === "string" ? cfg.editor_font : "";

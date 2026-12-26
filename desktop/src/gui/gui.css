@@ -323,11 +323,12 @@ body.sliding .doc { overflow-x: hidden; }
 }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; height: 32px; }
 .seg.small { height: 26px; }
-/* Several can be on at once: a line between them, and a tick on each. */
-.seg.multi button + button { border-left: 1px solid var(--line); }
+/* Several can be on at once: each its own button, with a tick when on. */
+.seg.multi { flex-wrap: wrap; gap: 6px; height: auto; border: 0; border-radius: 0; overflow: visible; }
+.seg.multi button { flex: none; height: 30px; border: 1px solid var(--line); border-radius: 6px; }
 .seg.multi button::before { content: "✓"; margin-right: 5px; font-size: 11px; display: none; }
 .seg.multi button[aria-pressed="true"]::before { display: inline; }
-/* Four of them need the row's width: under the label, not beside it. */
+/* Seven of them need the row's width: under the label, not beside it. */
 .setting:has(> .seg.multi) { flex-wrap: wrap; row-gap: 8px; }
 .setting:has(> .seg.multi) > * { flex: 1 0 100%; }
 .seg button { flex: 1; border: 0; background: var(--field); padding: 0 12px; font-size: 13px; white-space: nowrap; }
@@ -479,6 +480,7 @@ body.sliding .doc { overflow-x: hidden; }
   text-transform: uppercase; color: var(--muted);
 }
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 0; }
+.setting[hidden], .setting.off { display: none; }
 .setting-label { min-width: 0; overflow-wrap: anywhere; }
 .setting .seg, .setting select, .setting .btn { flex: none; }
 .palette.wide { width: min(820px, 92vw); }
@@ -822,6 +824,7 @@ body.gui pre, body.gui code, body.gui .path-text {
   width: 0.9em; height: 0.9em; margin-right: 0.6em; vertical-align: -0.1em; text-indent: 0;
   border: 1.5px solid var(--muted); border-radius: 0.2em; color: var(--bg); cursor: pointer;
 }
+.editor .cm-task-typed { cursor: pointer; }
 .editor .cm-task:hover { border-color: var(--accent); }
 .editor .cm-task.done { background: var(--accent); border-color: var(--accent); }
 .editor .cm-task svg { width: 85%; height: 85%; }

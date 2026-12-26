@@ -4,7 +4,7 @@
 // Markdown table -- every edit here is an ordinary change to the text, so
 // it saves, undoes and syncs like any other.
 
-import { EditorState, StateField, Text, type Extension } from "@codemirror/state";
+import { EditorState, StateEffect, StateField, Text, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType, keymap } from "@codemirror/view";
 import { undo, redo } from "@codemirror/commands";
 import { openLink, opensLinks } from "./links";
@@ -262,14 +262,20 @@ function caretAt(el: HTMLElement): { start: boolean; end: boolean } {
 
 // ── Finding a widget's table, and changing it ────────────────────────────
 
+// With all of a note's Markdown showing, a table is its pipes and dashes
+// too, and there is no grid to click in.
+let typed = false;
+export function setTablesTyped(on: boolean) { typed = on; }
+export const redrawTables = StateEffect.define<null>();
+
 const tableField = StateField.define<{ tables: Table[]; deco: DecorationSet }>({
   create: (state) => build(state),
-  update: (v, tr) => (tr.docChanged ? build(tr.state) : v),
+  update: (v, tr) => (tr.docChanged || tr.effects.some((e) => e.is(redrawTables)) ? build(tr.state) : v),
   provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
 });
 
 function build(state: EditorState) {
-  const tables = findTables(state.doc);
+  const tables = typed ? [] : findTables(state.doc);
   const deco = Decoration.set(tables.map((t) =>
     Decoration.replace({ widget: new TableWidget(state.doc.sliceString(t.from, t.to), t), block: true })
       .range(t.from, t.to)));
@@ -580,7 +586,9 @@ export function insertTable(view: EditorView) {
     userEvent: "input.table",
   });
   pendingFocus = null;
-  focusCell(view, from, 0, 0, true);
+  // Typed out, there is no cell to go to: the first one's place instead.
+  if (typed) view.dispatch({ selection: { anchor: from + 2 } });
+  else focusCell(view, from, 0, 0, true);
 }
 
 /** Bold or italic in the focused table cell; false when none has focus. */
