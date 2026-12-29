@@ -20,6 +20,8 @@ import { searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { listContinuation, renumberEdits } from "./rules";
 import { links, type LinkOpener } from "./links";
+import { copyFormatted, copyAsMarkdown } from "./copy";
+import { footnoteRanges } from "./footnotes";
 import { pasteFormatted } from "./paste";
 import { tables, insertTable, formatInCell, redrawTables, setTablesTyped, type TableMenuItem } from "./table";
 
@@ -47,30 +49,6 @@ const markdownStyle = HighlightStyle.define([
 
 const footnoteMark = Decoration.mark({ class: "cm-footnote" });
 const footnoteDelim = Decoration.mark({ class: "cm-footnote-delim" });
-
-function footnoteRanges(text: string, offset: number, out: { from: number; to: number; delim: boolean }[]) {
-  const add = (a: number, b: number, delim: boolean) => out.push({ from: offset + a, to: offset + b, delim });
-  for (let i = 0; i < text.length - 1; i++) {
-    if (text[i] === "\\") { i++; continue; }
-    if (text[i] === "^" && text[i + 1] === "[") {
-      // An inline note: to its matching bracket, nested brackets and all.
-      let depth = 0, j = i + 1;
-      for (; j < text.length; j++) {
-        if (text[j] === "\\") { j++; continue; }
-        if (text[j] === "[") depth++;
-        else if (text[j] === "]" && --depth === 0) break;
-      }
-      if (j >= text.length) continue;
-      add(i, i + 2, true);
-      if (j > i + 2) add(i + 2, j, false);
-      add(j, j + 1, true);
-      i = j;
-    } else if (text[i] === "[" && text[i + 1] === "^") {
-      const m = /^\[\^[^\]\s]+\]:?/.exec(text.slice(i));
-      if (m) { add(i, i + m[0].length, false); i += m[0].length - 1; }
-    }
-  }
-}
 
 const footnotePlugin = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
@@ -1119,6 +1097,8 @@ export type Editor = {
   /** Insert an empty table at the cursor. */
   insertTable(): void;
   /** Redraw after setShownMarks. */
+  /** Copy the selection as the Markdown itself; false with none. */
+  copyMarkdown(): boolean;
   refreshSyntax(): void;
   /** Bold or italic in a table cell being edited; false if none is. */
   formatInCell(kind: "bold" | "italic"): boolean;
@@ -1147,6 +1127,7 @@ export function createEditor(parent: HTMLElement, opts: {
     tables(opts.onTableMenu),
     headingMenu(opts.onTableMenu),
     wrapSelection,
+    copyFormatted,
     pasteFormatted,
     renumberLists,
     syntaxHighlighting(markdownStyle),
@@ -1188,6 +1169,7 @@ export function createEditor(parent: HTMLElement, opts: {
     view,
     applyRemote: (changes) => view.dispatch(remoteSpec(changes)),
     getText: () => view.state.doc.toString(),
+    copyMarkdown: () => copyAsMarkdown(view),
     setText(text) {
       view.setState(EditorState.create({ doc: text, extensions: extensions() }));
     },

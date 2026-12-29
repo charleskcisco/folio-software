@@ -7,8 +7,9 @@
 // The HTML is parsed into a document that is never shown, so nothing in it
 // runs or loads.
 import { EditorView } from "@codemirror/view";
-import { type Extension, Prec } from "@codemirror/state";
+import { EditorSelection, type Extension, Prec } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
+import { copiedMarkdown } from "./copy";
 
 type Marks = { b?: boolean; i?: boolean; x?: boolean; code?: boolean; href?: string };
 /** A stretch of text in one style; raw is Markdown already. */
@@ -414,7 +415,20 @@ export function htmlToBlocks(html: string, plain: string): Block[] | null {
 export const pasteFormatted: Extension = Prec.high(EditorView.domEventHandlers({
   paste(e, view) {
     const data = e.clipboardData, { state } = view;
-    if (!data || state.readOnly || state.selection.ranges.length > 1) return false;
+    if (!data || state.readOnly) return false;
+    // Copied in Folio: the Markdown it was. A line copied with nothing
+    // selected goes in above the cursor's line, as CodeMirror does it.
+    const own = copiedMarkdown(data);
+    if (own) {
+      e.preventDefault();
+      const line = own.line && state.selection.ranges.every((r) => r.empty);
+      view.dispatch(line ? state.changeByRange((r) => {
+        const at = state.doc.lineAt(r.from).from;
+        return { changes: { from: at, insert: own.md }, range: EditorSelection.cursor(r.from + own.md.length) };
+      }) : state.replaceSelection(own.md), { scrollIntoView: true, userEvent: "input.paste" });
+      return true;
+    }
+    if (state.selection.ranges.length > 1) return false;
     const html = data.getData("text/html");
     if (!html || data.types.includes("vscode-editor-data")) return false;
     const { from: start, to } = state.selection.main;

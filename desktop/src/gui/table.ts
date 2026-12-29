@@ -8,6 +8,7 @@ import { EditorState, StateEffect, StateField, Text, type Extension } from "@cod
 import { Decoration, type DecorationSet, EditorView, WidgetType, keymap } from "@codemirror/view";
 import { undo, redo } from "@codemirror/commands";
 import { openLink, opensLinks } from "./links";
+import { copiedMarkdown } from "./copy";
 
 export type Align = "left" | "center" | "right" | null;
 /** A cell: its trimmed text's place, and the whole span between its pipes. */
@@ -383,7 +384,7 @@ function wire(view: EditorView, wrap: HTMLElement) {
   wrap.addEventListener("paste", (e) => {
     if (!cellOf(e)) return;
     e.preventDefault();
-    const text = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r?\n/g, " ");
+    const text = (copiedMarkdown(e.clipboardData)?.md ?? e.clipboardData?.getData("text/plain") ?? "").replace(/\r?\n/g, " ");
     document.execCommand("insertText", false, text);
   });
 

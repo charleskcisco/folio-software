@@ -2298,6 +2298,7 @@ function commands(): Command[] {
     { id: "citation", label: "Insert citation", run: insertCitation, when: () => S.citations },
     { id: "comment", label: "Insert comment", run: () => editCommand("edit.comment").catch(fail) },
     { id: "footnote", label: "Insert footnote", run: () => editCommand("edit.footnote").catch(fail) },
+    { id: "copy-markdown", label: "Copy as Markdown", run: copyMarkdown },
     { id: "table", label: "Insert table", run: () => cur.editor.insertTable() },
     { id: "spell", label: "Spell check", run: () => openTool("spell") },
     { id: "history", label: "Version history", run: () => openTool("history") },
@@ -2337,6 +2338,7 @@ function bindables(): Command[] { return [...commands(), ...appActions()]; }
 const DEFAULT_KEYS: Record<string, string> = {
   find: "Mod+F", citation: "Mod+R", footnote: "Mod+K", comment: "Mod+/",
   keys: "Mod+G",
+  "copy-markdown": "Mod+Shift+C",
   // As in Finder and Notes on a Mac.
   sidebar: isMac ? "Mod+Ctrl+S" : "Mod+\\",
   // As in Obsidian: ⌘⌥← / ⌘⌥→, and Ctrl+Alt+Left / Right on Windows.
@@ -2957,6 +2959,11 @@ function startUpdateChecks() {
   if (!S.updateCheck) { update = null; showUpdate(); return; }
   window.setTimeout(checkForUpdate, 4000);
   updateTimer = window.setInterval(checkForUpdate, 6 * 60 * 60 * 1000);
+}
+
+/** Copy what is selected as Markdown: ⌘C copies it formatted. */
+function copyMarkdown() {
+  if (!cur.editor.copyMarkdown()) toast("Select some text to copy first.");
 }
 
 /** Open a note's link in the browser, or the mail app for an address. */

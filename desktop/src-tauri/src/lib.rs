@@ -192,6 +192,79 @@ fn build_window(app: &tauri::AppHandle, label: &str, offset_from: Option<(f64, f
     Ok(())
 }
 
+/// Put the formatted text just copied on the clipboard as Folio wrote it.
+/// WebKit rewrites HTML a page copies: black text at a fixed size, whatever
+/// it is pasted into, and non-breaking spaces beside every bold word. What
+/// else is on the clipboard stays, WebKit's own record included, which is
+/// how a paste back into Folio finds the Markdown. Does nothing if anything
+/// else has been copied since. (Chromium, on Windows, copies it as written.)
+#[tauri::command]
+fn copied_html(html: String, text: String) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2::runtime::AnyObject;
+        let board: *mut AnyObject = objc2::msg_send![objc2::class!(NSPasteboard), generalPasteboard];
+        replace_html(board, &html, &text);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (html, text);
+}
+
+/// The work of copied_html, on any pasteboard. True if it was replaced.
+#[cfg(target_os = "macos")]
+unsafe fn replace_html(board: *mut objc2::runtime::AnyObject, html: &str, text: &str) -> bool {
+    use objc2::rc::{autoreleasepool, Retained};
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    unsafe fn string(s: &str) -> Option<Retained<AnyObject>> {
+        // 4: NSUTF8StringEncoding.
+        let made = msg_send![class!(NSString), alloc];
+        let made: *mut AnyObject = made;
+        let made: *mut AnyObject =
+            msg_send![made, initWithBytes: s.as_ptr().cast::<std::ffi::c_void>(), length: s.len(), encoding: 4usize];
+        Retained::from_raw(made)
+    }
+    autoreleasepool(|_| {
+        let (Some(html), Some(text)) = (string(html), string(text)) else { return false };
+        let (Some(html_type), Some(text_type)) = (string("public.html"), string("public.utf8-plain-text")) else {
+            return false;
+        };
+        let now: *mut AnyObject = msg_send![board, stringForType: &*text_type];
+        if now.is_null() {
+            return false;
+        }
+        let ours: bool = msg_send![now, isEqualToString: &*text];
+        let types: *mut AnyObject = msg_send![board, types];
+        if !ours || types.is_null() {
+            return false;
+        }
+        let count: usize = msg_send![types, count];
+        let mut kept: Vec<(Retained<AnyObject>, Retained<AnyObject>)> = Vec::new();
+        for i in 0..count {
+            let kind: *mut AnyObject = msg_send![types, objectAtIndex: i];
+            // The older names ("NSStringPboardType") are the same data again.
+            let dot = string(".");
+            let Some(dot) = dot else { return false };
+            let modern: bool = msg_send![kind, containsString: &*dot];
+            let is_html: bool = msg_send![kind, isEqualToString: &*html_type];
+            if !modern || is_html {
+                continue;
+            }
+            let data: *mut AnyObject = msg_send![board, dataForType: kind];
+            if let (Some(kind), Some(data)) = (Retained::retain(kind), Retained::retain(data)) {
+                kept.push((kind, data));
+            }
+        }
+        let _: isize = msg_send![board, clearContents];
+        // HTML first: programs take the first kind they understand.
+        let done: bool = msg_send![board, setString: &*html, forType: &*html_type];
+        for (kind, data) in &kept {
+            let _: bool = msg_send![board, setData: &**data, forType: &**kind];
+        }
+        done
+    })
+}
+
 /// Paste without formatting: the web view's own command, sent to whichever
 /// field has the keyboard, as the Edit menu's Paste is. (WebView2 does this
 /// for Ctrl+Shift+V by itself.)
@@ -826,6 +899,7 @@ pub fn run() {
             window_new,
             window_initial_note,
             menu_sync,
+            copied_html,
             snap_layouts,
             service::service_start,
             service::service_send,
@@ -855,4 +929,47 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+
+    unsafe fn ns(s: &str) -> Retained<AnyObject> {
+        let c = std::ffi::CString::new(s).unwrap();
+        let o: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()];
+        Retained::retain(o).unwrap()
+    }
+    unsafe fn read(board: *mut AnyObject, kind: &str) -> Option<String> {
+        let s: *mut AnyObject = msg_send![board, stringForType: &*ns(kind)];
+        if s.is_null() {
+            return None;
+        }
+        let c: *const std::ffi::c_char = msg_send![s, UTF8String];
+        Some(std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned())
+    }
+
+    /// On a pasteboard of its own, never the one the user copies with.
+    #[test]
+    fn copied_html_replaces_only_the_html() {
+        const TEXT: &str = "public.utf8-plain-text";
+        const OWN: &str = "com.apple.WebKit.custom-pasteboard-data";
+        unsafe {
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+            let _: isize = msg_send![board, clearContents];
+            for (kind, value) in [(TEXT, "so.¹ – é"), ("public.html", "<b style=\"color:black\">x</b>"), (OWN, "own")] {
+                let _: bool = msg_send![board, setString: &*ns(value), forType: &*ns(kind)];
+            }
+            // Something else copied since: left alone.
+            assert!(!super::replace_html(board, "<b>x</b>", "other"));
+            assert_eq!(read(board, "public.html").unwrap(), "<b style=\"color:black\">x</b>");
+            assert!(super::replace_html(board, "<b>x</b> &#8211;", "so.¹ – é"));
+            assert_eq!(read(board, "public.html").unwrap(), "<b>x</b> &#8211;");
+            assert_eq!(read(board, TEXT).unwrap(), "so.¹ – é");
+            assert_eq!(read(board, OWN).unwrap(), "own");
+            let _: () = msg_send![board, releaseGlobally];
+        }
+    }
 }
