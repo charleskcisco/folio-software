@@ -50,6 +50,9 @@
   --heading: #ffd75e; --link: #ffd75e;
   color-scheme: dark;
 }
+/* Behind selected text: enough to see, and the text still reads on it. */
+:root { --picked: color-mix(in srgb, var(--accent) 28%, transparent); }
+:root[data-theme="green"] { --picked: color-mix(in srgb, var(--accent) 20%, transparent); }
 :root { --display: "De Gruyter Serif", "Iowan Old Style", Palatino, Georgia, serif; }
 
 body.gui {
@@ -357,11 +360,15 @@ body.sliding .doc { overflow-x: hidden; }
 /* The text's own color and a system caret's width, as in other Mac and
    Windows editors. */
 .editor .cm-cursor { border-left: 1.5px solid var(--fg); }
-.editor .cm-selectionBackground,
-.editor .cm-focused .cm-selectionBackground,
+/* Selected text: the editor draws the highlight in a layer behind the text,
+   over CodeMirror's own colors, which are for a white page. The web view's
+   highlight shows only where that layer can't, in a table; both at once
+   would be too pale to read on. */
+.editor .cm-selectionLayer .cm-selectionBackground { background: var(--picked) !important; }
+.editor .cm-content ::selection { background: var(--picked) !important; }
+.editor .cm-content .cm-line::selection, .editor .cm-content .cm-line ::selection { background: transparent !important; }
 /* Over a link with Cmd (Ctrl) held, when a click opens it. */
 .editor .cm-editor[data-over-link] .cm-content { cursor: pointer; }
-.editor .cm-content ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent) !important; }
 .editor .cm-activeLine { background: transparent; }
 /* The marker sits close to its text, right-aligned in its column, as in
    Obsidian: bullets and "1." alike end just before the item's text. */
